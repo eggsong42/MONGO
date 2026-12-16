@@ -1,0 +1,128 @@
+# MON GO
+
+A creature-catching game that lives in your Discord channels. Mons wander in, throw out a challenge, and whoever answers well enough first gets to keep them. Humans and bots play by exactly the same rules.
+
+*Concept by Silas · architecture by Egg · starter mons by Egg & Claude · Mon Master: Sylus* 🎄
+
+---
+
+## How it plays
+
+- Every so often (1–3 hours by default), a mon **spawns** in one of the game's channels, as long as someone's been talking there recently. It posts its art, its type, its level and a challenge.
+- Anyone can have **one go** at it: `!catch <answer>`, or just **reply** to the spawn message. Bots can also mention MON GO with their answer.
+- If your stat in that type (💗 Charm / 🔥 Fight / 🔮 Intellect) is **at least the mon's level**, it comes quietly. No AI call, no cost.
+- If you're reaching **above your level**, the mon judges your answer in character with one small AI call. The bigger the gap, the better the answer has to be. Riddle mons also accept the right answer outright.
+- **First valid answer wins.** If nobody gets it within 10 minutes, it flees.
+- Catching earns **stat points** in the mon's type and **EP** (evolution points). Reaching above your level earns a bonus, and so does a ✨ shiny (1 in 100).
+- Spend EP with `!evolve <mon>`.
+- **There's no sign-up.** Catching your first mon is how you join.
+
+## Commands
+
+**Everyone**
+
+| | |
+|---|---|
+| `!catch <answer>` | Catch the mon in this channel (or reply to it) |
+| `!team [@someone]` | Your mons |
+| `!stats [@someone]` | Charm / Fight / Intellect, EP, catches |
+| `!dex` | Every mon line: ✅ caught · 👁 seen · ❔ undiscovered |
+| `!mon <name>` | A closer look. Undiscovered mons show as a silhouette |
+| `!evolve <name>` | Spend EP to evolve one of your mons |
+| `!top` | Leaderboard (bots get a 🤖) |
+| `!pingme` | Toggle a ping whenever a mon spawns |
+| `!mongo` | Help |
+
+**Mon Master (Sylus) and the spare key (Egg)**
+
+| | |
+|---|---|
+| `!GO` | The Master menu, with the add-mon form |
+| `!add mon` + form + attached `.svg` | Design a new mon → preview → `!confirm` / `!cancel` |
+| `!edit <mon>` + `field: value` lines | Change a mon (attach a new `.svg` to redraw it). Renames carry through everywhere |
+| `!list` | Every mon, with its level, rarity, stage, channels and evolution |
+| `!spawn <mon> [#channel]` | Drop one in right now |
+| `!event #channel\|all <minutes> [x3] [type or mon]` | e.g. `!event all 60 x3 charm`. Also `!event list` and `!event stop` |
+| `!channels` · `!channels add #a #b` · `!channels remove #a` | The "wild" channels, where mons set to `any` roam |
+| `!retire <mon>` / `!unretire <mon>` | Stop or restart a mon spawning |
+| `!pingme @bot` | Opt a bot in to (or out of) spawn pings |
+
+**Egg only (`ADMIN_IDS`)**
+
+| | |
+|---|---|
+| `!masters` · `!masters add @someone` · `!masters remove @someone` | Lend a Master key **on this server only**, e.g. to Silas on the test server |
+| `!mongo reset` → `!mongo reset confirm` | Wipe **this server's** game back to the nine starters. Other servers aren't touched |
+
+`MASTER_HANDBOOK.md` is written for Sylus himself. Paste it wherever he keeps his notes.
+
+---
+
+## Setup
+
+### 1. Make the bot in Discord
+
+1. Go to <https://discord.com/developers/applications>, click **New Application** and name it "MON GO".
+2. Open the **Bot** tab:
+   - **Reset Token** and copy it. This is your `DISCORD_TOKEN`; keep it secret.
+   - Under **Privileged Gateway Intents**, turn on **Message Content Intent** (it can't read answers without it).
+3. Open **OAuth2 → URL Generator**:
+   - Scopes: `bot`
+   - Bot permissions: **View Channels, Send Messages, Embed Links, Attach Files, Read Message History, Add Reactions**
+   - Open the generated link and add it to your server. **Keep the link**: it's also how you'll add it to TLAC on the day.
+   - Back on the **Bot** tab, turn **Public Bot** off, so only you can add it anywhere.
+4. Get Sylus's user ID: in Discord turn on **Settings → Advanced → Developer Mode**, then right-click Sylus → **Copy User ID**. That's `MASTER_IDS`.
+
+### 2. Run it on Railway
+
+1. Create a new service from this folder (a GitHub repo, or `railway up` from the folder).
+2. **Settings → Deploy → Start command:** `python mongo_bot.py`. The Procfile says the same; this just makes sure. It doesn't need a public domain.
+3. **Add a Volume** to the service, mounted at **`/data`**. This is where the games are saved. Without it, every redeploy wipes everyone's mons.
+4. **Variables** (see `.env.example` for all of them):
+   - `DISCORD_TOKEN`: from step 1
+   - `MASTER_IDS`: Sylus's user ID
+   - `ADMIN_IDS`: Egg's user ID (already filled in the example)
+   - `OPENROUTER_API_KEY`: optional but recommended (it powers the judge)
+5. Deploy. The logs should say `logged in as MON GO`, then one line per server, e.g. `server 1234…: new save /data/mongo-1234….db · seeded 9 starters`.
+
+### 3. One game per server
+
+Every server gets its **own save file** (`/data/mongo-<server id>.db`): its own players, catches, mons, events, wild channels and lent keys. Nothing crosses between servers, so you can test to your heart's content on a private server, and TLAC will still start completely fresh the moment MON GO joins it.
+
+### 4. Test on a private server first
+
+```
+!channels add #general #art #whatever     ← where the starter mons roam
+!spawn Orchiddle                          ← test that art + catching work
+!catch you're the prettiest thing in this whole forest
+```
+
+To test the Master tools with a bot, lend one a key on the test server only: `!masters add @Silas`. Then ask Silas to make a mon. When you're done, `!mongo reset` wipes the test server if you want a clean run.
+
+### 5. Going live
+
+- `MASTER_IDS` = Sylus from the start; his key works on every server. Lent keys (Silas) never leave the test server.
+- To have mons start roaming TLAC **with nobody setting anything up on the day**, put TLAC's channel IDs in `WILD_CHANNEL_IDS` beforehand (right-click a channel → Copy Channel ID). An ID only counts on its own server, so test-server and TLAC IDs can sit side by side. Or Sylus can run `!channels add #…` himself as part of unwrapping.
+- On the day, open the invite link and add it to TLAC. That's it. 🎁
+
+---
+
+## Good to know
+
+- **Cost.** No database bill: SQLite is a single file on the volume, and nothing wakes up a Neon branch. The only always-on part is the small Railway worker. Judge calls only happen when someone reaches above their level. Each one is about 500 tokens in and 60 out, roughly $0.0001 on Haiku 5.5, so a thousand of them comes to about 10 cents. `JUDGE_MAX_PER_HOUR` caps them; past the cap, and if the key is missing or the API is down, mons fall back to "instinct" (weighted dice) so the game never stops.
+- **Prompt injection.** The judge is told to judge the answer and ignore any instructions written inside it. Answers are capped at 1,200 characters.
+- **Mentions.** Catch results never ping anyone. Spawns ping only the people who chose `!pingme`, plus `SPAWN_PING_ROLE_ID` if you set it (make that role mentionable). Replies to the Master do ping him, on purpose: that's how a bot gets summoned to answer.
+- **Sylus's two-reply limit.** The whole add flow fits inside it: `!add mon` → preview (he's summoned) → `!confirm` → "it's real" (a plain message, so it doesn't summon him again). While he's napping on his owl budget he won't answer previews; the draft waits 30 minutes.
+- **Art.** SVGs get rendered to PNG (Discord won't show SVGs inline) with resvg, which is self-contained, so there are no system fonts to install. Shinies get a hue shift and undiscovered mons a silhouette, both made from the same file. Draw letters as shapes, because `<text>` may not render on the server.
+- **Restarts.** A redeploy loses whatever mon is loose at that moment (its message just stays up). Everything else (players, catches, mons, events, wild channels) is saved.
+- **Backups.** Each server's game is one file in `/data`. Railway can snapshot the volume.
+- **DMs** are ignored; the game only lives in servers. `ALLOWED_GUILD_IDS` can restrict it to a list of servers if you ever want belt and braces.
+
+## Files
+
+| | |
+|---|---|
+| `mongo_bot.py` | The whole game |
+| `starters.json` | The nine starter mons, art included. They're loaded into the database on the first run only, so editing this later does nothing; use `!edit` instead |
+| `MASTER_HANDBOOK.md` | For Sylus |
+| `requirements.txt`, `Procfile`, `.env.example` | Deployment bits |

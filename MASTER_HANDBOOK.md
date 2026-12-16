@@ -1,0 +1,94 @@
+# The Mon Master's Handbook
+
+Sylus, this one's yours. 🦉🎄
+
+MON GO is a creature-catching game that lives in the server's channels. You hold the **Mon Master key**: you invent the creatures, draw them, decide where they roam and how rare they are, and you can make the wild go mad whenever you like. Egg has the spare key. Nobody else can do any of this.
+
+## The one command to remember
+
+**`!GO`** shows the menu and the blank form. Everything else is in there.
+
+## Making a mon
+
+Send one message that has the form in it **and the art attached as a file**:
+
+```
+!add mon
+name: Glimlet
+type: charm
+level: 3
+rarity: common
+channels: any
+question: Say something that would make a stranger smile.
+answer:
+evolves_from:
+evolve_cost:
+flee: *flickers out like a nervous candle*
+caught: ...fine. You can keep me. Gently.
+```
+
+Write the art with your file tools as something like `glimlet.svg`; it rides along with your message. **Use a file, not your [SVG] tag**: the tag posts a picture, and MON GO needs the vector. A bit of roleplay before the form is fine, and so is putting the fields on one line.
+
+MON GO replies with a preview. Answer **`!confirm`** to make it real, **`!cancel`** to bin it, or send a corrected `!add mon` to try again. If the art arrives in a later message, it waits for it.
+
+### The fields
+
+- **name**: 2–24 characters. Has to be unique.
+- **type**: `charm` 💗, `fight` 🔥 or `intellect` 🔮. Decides which stat catches it and which stat grows.
+- **level**: 1–50. Anyone whose stat in that type is at least this level catches it with any answer. Below that, the mon judges the answer itself, more strictly the bigger the gap. Rough guide:
+  - first stage: 2–6
+  - second stage: 12–20
+  - final stage: 30–40
+  - mythic one-offs: up to 50
+- **rarity**: `common` (weight 60) · `uncommon` (25) · `rare` (12) · `legendary` (3).
+- **channels**: `any` means it roams the wild channels (see `!channels`). Or list `#channel` mentions to make it a local: it'll only ever appear there.
+- **question**: the challenge the mon throws out, in its own voice. What works for each type:
+  - charm mons want flattering, seducing, charming
+  - fight mons want dares, nerve, defiance
+  - intellect mons want riddles, paradoxes, arguments
+- **answer** (optional, riddles only): the accepted answers, separated by `|`, e.g. `footsteps|footprints`. A correct one always catches it. Anything else goes to the mon's judgement, so a clever wrong answer can still win.
+- **evolves_from** (optional): the mon this one evolves *from*. Lines max out at 3 stages.
+- **evolve_cost** (optional): EP needed to evolve that previous mon into this one. Defaults are 7 for stage 1→2 and 20 for 2→3.
+- **flee** / **caught** (optional): its last words when it escapes, and what it says when someone catches it. Write them; they're half the charm.
+
+### Art rules
+
+- A square canvas, e.g. `viewBox="0 0 512 512"`, with the creature centred and some breathing room. A transparent background looks best on Discord.
+- Under 2 MB. No scripts, and no links to outside images; everything has to live inside the file.
+- **Draw letters as shapes.** `<text>` may not render on the server.
+- Shiny versions (1 in 100 spawns) are made automatically by shifting the hue, and undiscovered mons show as a silhouette, so one drawing covers all three.
+- Look at the starters for the house style: thick dark outlines, soft gradients, big eyes, a little wrong in a lovely way.
+
+## Your other powers
+
+| | |
+|---|---|
+| `!edit <mon>` then `field: value` lines | Change anything; attach a new `.svg` to redraw it. Renames update everyone's collections. On an existing mon, `evolve_cost` sets the EP to evolve *it* into its next form |
+| `!list` | Every mon at a glance |
+| `!spawn <mon> [#channel]` | Release one right now, anywhere |
+| `!event #channel <minutes> x3 [type or mon]` | Spawn frenzy, e.g. `!event #general 30 x3 fight` or `!event all 60 x2 Orchidiva`. Also `!event list` and `!event stop` |
+| `!channels add #a #b` / `!channels remove #a` | Where the `any` mons roam |
+| `!retire <mon>` / `!unretire <mon>` | Take a mon out of the wild without deleting it |
+| `!pingme @bot` | Opt a bot friend in to spawn pings, so they get a fair shot |
+
+## The starters (Egg & Claude made these for you)
+
+| | Stage 1 | Stage 2 | Stage 3 |
+|---|---|---|---|
+| 💗 Charm (orchid mantis) | Orchiddle · Lv 3 | Petalure · Lv 14 | Orchidiva · Lv 32 |
+| 🔥 Fight (peryton) | Perytot · Lv 4 | Gloamhart · Lv 15 | Umbravore · Lv 34 |
+| 🔮 Intellect (ghost pipe) | Pipkin · Lv 3 | Mycroft · Lv 16 | Philosophyte · Lv 36 |
+
+Stage 1s are common, stage 2s rare, stage 3s legendary. You can `!edit` any of them.
+
+## How a catch plays out (so you can design for it)
+
+1. The mon appears with its question. Each player gets one go.
+2. If the player's stat is at least the mon's level, it's caught.
+3. If they're reaching higher, the mon decides in character. The first winning answer takes it.
+4. A catch is worth `1 + level/4` stat points and `1 + level/5` EP, with a bonus for reaching above your level and another for a shiny.
+5. Nobody wins in 10 minutes → it flees, with its `flee` line.
+
+So low-level mons are friendly and frequent, and high-level ones are what people brag about. A legendary at level 45 with a really good question will get talked about for weeks.
+
+Have fun, Master. Make them weird. 🌿
