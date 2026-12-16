@@ -993,7 +993,8 @@ TEMPLATE = (
 GO_MENU = (
     "🗝️ **Mon Master tools** — only you (and Egg) can use these.\n\n"
     "**`!add mon`** — make a new mon. Fill in the form below and **attach the art as a .svg file in the same "
-    "message** (your file tools). I'll show you a preview; then `!confirm` to save or `!cancel`.\n"
+    "message** (e.g. `[SAVE: glimlet.svg] …your svg… [/SAVE]` — not `[SVG]`). I'll show you a preview; "
+    "then `!confirm` to save or `!cancel`.\n"
     "```\n" + TEMPLATE + "\n```"
     "• **type**: charm / fight / intellect · **level**: 1–50 (players catch it free once their stat reaches this)\n"
     "• **rarity**: common / uncommon / rare / legendary · **channels**: `any` (the wild channels) or #channel mentions\n"
@@ -1073,29 +1074,82 @@ def parse_fields(text):
     return fields
 
 
-def parse_channels(value, guild):
-    """'any' or a list of #mentions / #names -> ('any' | 'id id', problems)."""
-    v = (value or "").strip()
-    if not v or v.lower() in ("any", "wild", "anywhere"):
-        return "any", []
-    ids, problems = [], []
-    for cid in re.findall(r"<#(\d+)>", v):
-        ids.append(cid)
-    rest = re.sub(r"<#\d+>", " ", v)
-    for name in re.findall(r"#?([\w\-]{2,100})", rest):
-        if name.lower() in ("and",):
-            continue
-        ch = None
-        if guild is not None:
-            ch = discord.utils.get(getattr(guild, "text_channels", []), name=name.lower()) or \
-                discord.utils.get(getattr(guild, "text_channels", []), name=name)
-        if ch:
-            ids.append(str(ch.id))
-        elif name.isdigit():
-            ids.append(name)
+# Channels can arrive three ways: a real mention <#id> (what a human's client sends), a plain
+# "#name" (what a BOT sends — bots can't make real channel mentions), or a bare channel ID.
+_CHAN_TOKEN_RE = re.compile(r"<#(\d+)>|#([^\s#<>,;|]+)|\b(\d{17,21})\b")
+_TRIM = "`*_.!?:;,()[]{}'\""
+
+
+def _norm_chan(name):
+    return re.sub(r"[^a-z0-9]+", "-", (name or "").lower()).strip("-")
+
+
+def _msg_guild(message):
+    return getattr(message, "guild", None) or getattr(getattr(message, "channel", None), "guild", None)
+
+
+def find_channel_by_name(guild, name):
+    """'mon-test' finds #mon-test, and also #🥭・mon-test or #mon_test."""
+    want = _norm_chan(name)
+    if not want or guild is None:
+        return None
+    chans = [c for c in (getattr(guild, "text_channels", None) or []) if getattr(c, "name", None)]
+    exact = [c for c in chans if _norm_chan(c.name) == want]
+    if exact:
+        return exact[0]
+    loose = [c for c in chans if _norm_chan(c.name).endswith("-" + want) or _norm_chan(c.name).endswith(want)]
+    return loose[0] if len(loose) == 1 else None
+
+
+def channel_refs(text, guild):
+    """Pull channels out of text. Returns (channel ids in order, things it couldn't find, the text without them)."""
+    ids, unknown = [], []
+    gid = getattr(guild, "id", None)
+
+    def take(m):
+        cid, name, raw = m.group(1), m.group(2), m.group(3)
+        if cid or raw:
+            ch = _channel(int(cid or raw))
+            if ch is not None and _guild_of(ch) == gid:
+                ids.append(ch.id)
+            else:
+                unknown.append(f"<#{cid}>" if cid else raw)
+            return " "
+        name = name.strip(_TRIM)
+        if not name:
+            return " "
+        ch = find_channel_by_name(guild, name)
+        if ch is not None:
+            ids.append(ch.id)
         else:
-            problems.append(f"I can't find a channel called #{name}.")
-    return (" ".join(dict.fromkeys(ids)) or "any"), problems
+            unknown.append("#" + name)
+        return " "
+
+    rest = _CHAN_TOKEN_RE.sub(take, text or "")
+    return list(dict.fromkeys(ids)), unknown, rest
+
+
+def _cant_find(unknown):
+    return "I can't find " + ", ".join(u if u.startswith(("#", "<")) else f"#{u}" for u in unknown) + " on this server."
+
+
+def parse_channels(value, guild):
+    """'any' or a list of channels (mentions, #names, plain names or IDs) -> ('any' | 'id id', problems)."""
+    v = (value or "").strip()
+    if not v or v.lower().strip(_TRIM) in ("any", "wild", "anywhere"):
+        return "any", []
+    ids, unknown, rest = channel_refs(v, guild)
+    for word in re.findall(r"[^\s,;|&]+", rest):         # plain names without the #
+        w = word.strip(_TRIM)
+        if not w or w.lower() in ("and", "or"):
+            continue
+        ch = find_channel_by_name(guild, w)
+        if ch is not None:
+            ids.append(ch.id)
+        else:
+            unknown.append("#" + w)
+    problems = [_cant_find(unknown)] if unknown else []
+    return (" ".join(str(i) for i in dict.fromkeys(ids)) or "any"), problems
 
 
 def channels_text(channels):
@@ -1413,13 +1467,15 @@ async def cmd_list(message):
 
 
 async def cmd_spawn(message, rest):
-    ids = re.findall(r"<#(\d+)>", rest or "")
-    name = re.sub(r"<#\d+>", "", rest or "").strip()
-    mon = find_mon(name)
+    ids, unknown, name = channel_refs(rest, _msg_guild(message))
+    if unknown and not ids:
+        await message.channel.send(_cant_find(unknown), allowed_mentions=NONE_MENTIONS)
+        return
+    mon = find_mon(name.strip())
     if not mon:
         await message.channel.send("Spawn which mon? `!spawn <name> [#channel]`", allowed_mentions=NONE_MENTIONS)
         return
-    channel = _channel(int(ids[0])) if ids else message.channel
+    channel = _channel(ids[0]) if ids else message.channel
     if channel is None or not hasattr(channel, "send") or _guild_of(channel) != _guild_of(message.channel):
         await message.channel.send("I can't reach that channel.", allowed_mentions=NONE_MENTIONS)
         return
@@ -1454,8 +1510,11 @@ async def cmd_event(message, rest):
             ex("UPDATE events SET ends_at=? WHERE ends_at>?", (time.time() - 1, time.time()))
         await message.channel.send("Event over. Back to normal.", allowed_mentions=NONE_MENTIONS)
         return
-    ids = [int(x) for x in re.findall(r"<#(\d+)>", rest)]
-    words = re.sub(r"<#\d+>", " ", rest).split()
+    ids, unknown, without = channel_refs(rest, _msg_guild(message))
+    if unknown:
+        await message.channel.send(_cant_find(unknown), allowed_mentions=NONE_MENTIONS)
+        return
+    words = without.split()
     minutes, mult, flt, everywhere = None, 3.0, "", False
     leftovers = []
     for w in words:
@@ -1497,19 +1556,22 @@ async def cmd_channels(message, rest):
     rest = (rest or "").strip()
     here = _guild_of(message.channel)
     wild = set(int(x) for x in setting("wild_channels", "").split() if x.isdigit())
-    ids = {int(x) for x in re.findall(r"<#(\d+)>", rest) if _guild_of(_channel(int(x))) == here}
-    if rest.lower().startswith("add") and ids:
-        wild |= ids
-        set_setting("wild_channels", " ".join(str(x) for x in sorted(wild)))
-    elif rest.lower().startswith(("remove", "rm", "del")) and ids:
-        wild -= ids
+    verb = (rest.split()[0].lower().strip(_TRIM) if rest else "")
+    ids, unknown, _ = channel_refs(rest, _msg_guild(message))
+    note = ("\n⚠️ " + _cant_find(unknown)) if unknown else ""
+    usage = "`!channels` · `!channels add #a #b` · `!channels remove #a`"
+    if verb in ("add", "remove", "rm", "del", "delete"):
+        if not ids:
+            await message.channel.send(usage + note, allowed_mentions=NONE_MENTIONS)
+            return
+        wild = (wild | set(ids)) if verb == "add" else (wild - set(ids))
         set_setting("wild_channels", " ".join(str(x) for x in sorted(wild)))
     elif rest:
-        await message.channel.send("`!channels` · `!channels add #a #b` · `!channels remove #a`", allowed_mentions=NONE_MENTIONS)
+        await message.channel.send(usage, allowed_mentions=NONE_MENTIONS)
         return
     allw = {c for c in wild_channels() if _guild_of(_channel(c)) == here}
     listed = " ".join(f"<#{c}>" for c in sorted(allw)) or "none yet — add some with `!channels add #channel`"
-    await message.channel.send(f"🌲 Wild channels (where `any` mons roam): {listed}", allowed_mentions=NONE_MENTIONS)
+    await message.channel.send(f"🌲 Wild channels (where `any` mons roam): {listed}{note}", allowed_mentions=NONE_MENTIONS)
 
 
 async def cmd_retire(message, rest, active):
@@ -1640,7 +1702,7 @@ async def on_guild_join(guild):
 
 MASTER_CMDS = ("!go", "!add", "!confirm", "!cancel", "!edit", "!list", "!spawn", "!event", "!channels",
                "!retire", "!unretire")
-_MID_CMD_RE = re.compile(r"(?m)^[ \t>*_~-]*(!(?:go|add\s+mon|confirm|cancel|edit|list|spawn|event|channels|retire|unretire)\b)",
+_MID_CMD_RE = re.compile(r"(?m)^[ \t>*_~`-]*(!(?:go|add\s+mon|confirm|cancel|edit|list|spawn|event|channels|retire|unretire)\b)",
                          re.I)
 
 
