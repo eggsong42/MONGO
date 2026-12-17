@@ -73,7 +73,21 @@ RENDER_SIZE = int(_env_float("RENDER_SIZE", 420))
 TICK_SECONDS = _env_float("TICK_SECONDS", 20)
 SPAWN_PING_ROLE_ID = int(os.getenv("SPAWN_PING_ROLE_ID", "0") or 0)
 
-JUDGE_API_KEY = os.getenv("JUDGE_API_KEY") or os.getenv("OPENROUTER_API_KEY", "")
+def clean_key(raw):
+    """Forgive the usual paste accidents: spaces/newlines, wrapping quotes, a leading 'Bearer '."""
+    k = (raw or "").strip().strip('"').strip("'").strip()
+    if k.lower().startswith("bearer "):
+        k = k[7:].strip()
+    return k
+
+
+def key_hint(k):
+    """Safe to log: the start of the key and its length, never the key."""
+    return f"{k[:9]}…({len(k)} chars)" if k else "(empty)"
+
+
+_JUDGE_KEY_VAR = "JUDGE_API_KEY" if os.getenv("JUDGE_API_KEY") else "OPENROUTER_API_KEY"
+JUDGE_API_KEY = clean_key(os.getenv("JUDGE_API_KEY") or os.getenv("OPENROUTER_API_KEY", ""))
 JUDGE_BASE_URL = (os.getenv("JUDGE_BASE_URL") or "https://openrouter.ai/api/v1").rstrip("/")
 JUDGE_MODEL = os.getenv("JUDGE_MODEL") or "anthropic/claude-haiku-5.5"
 JUDGE_MAX_PER_HOUR = int(_env_float("JUDGE_MAX_PER_HOUR", 120))
@@ -388,7 +402,9 @@ async def judge_call_api(system, user):
                "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
     timeout = aiohttp.ClientTimeout(total=25)
     async with aiohttp.ClientSession(timeout=timeout) as s:
-        async with s.post(f"{JUDGE_BASE_URL}/chat/completions", headers=headers, json=payload) as r:
+        # no redirects: a redirect silently drops the Authorization header and looks like a bad key
+        async with s.post(f"{JUDGE_BASE_URL}/chat/completions", headers=headers, json=payload,
+                          allow_redirects=False) as r:
             body = await r.text()
             if r.status != 200:
                 raise RuntimeError(f"judge HTTP {r.status}: {body[:300]}")
@@ -406,6 +422,39 @@ def _parse_verdict(text):
         caught = caught.strip().lower() in ("true", "yes", "1")
     line = str(obj.get("line") or "").strip().strip('"')[:240]
     return bool(caught), line
+
+
+async def judge_selfcheck():
+    """At startup: is the judge's key any good? Logs a plain answer either way."""
+    if not JUDGE_API_KEY:
+        log.warning("judge: no key set (%s) — mons will decide by instinct", _JUDGE_KEY_VAR)
+        return None
+    hint = key_hint(JUDGE_API_KEY)
+    if "openrouter.ai" in JUDGE_BASE_URL and not JUDGE_API_KEY.startswith("sk-or-"):
+        log.warning("judge: %s is %s — OpenRouter keys start with sk-or-. Is that the right key "
+                    "(not a placeholder, or an Anthropic/OpenAI key)?", _JUDGE_KEY_VAR, hint)
+    if "openrouter.ai" not in JUDGE_BASE_URL:
+        log.info("judge: %s with key %s (not OpenRouter, so no key check)", JUDGE_BASE_URL, hint)
+        return None
+    try:
+        timeout = aiohttp.ClientTimeout(total=15)
+        async with aiohttp.ClientSession(timeout=timeout) as s:
+            async with s.get(f"{JUDGE_BASE_URL}/key", headers={"Authorization": f"Bearer {JUDGE_API_KEY}"},
+                             allow_redirects=False) as r:
+                body = await r.text()
+                if r.status == 200:
+                    d = (json.loads(body) or {}).get("data", {}) or {}
+                    left = d.get("limit_remaining")
+                    log.info("judge: key OK ✓ (%s · %s · %s)", hint, d.get("label") or "unnamed key",
+                             f"${left:.2f} left on its limit" if isinstance(left, (int, float)) else "no limit")
+                    return True
+                log.error("judge: OpenRouter REJECTED the key in %s (%s): HTTP %s %s — copy a fresh key from "
+                          "openrouter.ai/keys into Railway; mons will use instinct until then",
+                          _JUDGE_KEY_VAR, hint, r.status, body[:200])
+                return False
+    except Exception as e:
+        log.warning("judge: couldn't check the key (%s) — will try anyway", e)
+        return None
 
 
 async def judge(mon, answer, stat, who):
@@ -1689,6 +1738,7 @@ async def on_ready():
     if not _loop_started:
         _loop_started = True
         asyncio.create_task(spawn_loop())
+        asyncio.create_task(judge_selfcheck())
 
 
 @client.event
