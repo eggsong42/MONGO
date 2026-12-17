@@ -93,6 +93,8 @@ JUDGE_API_KEY = clean_key(os.getenv("JUDGE_API_KEY") or os.getenv("OPENROUTER_AP
 JUDGE_BASE_URL = (os.getenv("JUDGE_BASE_URL") or "https://openrouter.ai/api/v1").rstrip("/")
 JUDGE_MODEL = os.getenv("JUDGE_MODEL") or "anthropic/claude-haiku-5.5"
 JUDGE_MAX_PER_HOUR = int(_env_float("JUDGE_MAX_PER_HOUR", 120))
+# Room for the verdict even if a model insists on thinking first (thinking counts against this cap).
+JUDGE_MAX_TOKENS = int(_env_float("JUDGE_MAX_TOKENS", 1200))
 
 TYPES = ("charm", "fight", "intellect")
 TYPE_EMOJI = {"charm": "💗", "fight": "🔥", "intellect": "🔮"}
@@ -371,6 +373,7 @@ def check_svg(svg):
 # THE JUDGE: one cheap model call, only when someone reaches above their level
 # ══════════════════════════════════════════════════════════════════════════════
 _judge_calls = []          # timestamps, for the hourly cap
+last_judge_error = ""      # why the last judge call fell back to instinct (for !mongo judge)
 
 FALLBACK_PASS = {
     "charm": ["...alright. That worked on me.", "Flattery accepted. Barely."],
@@ -399,34 +402,68 @@ def riddle_correct(mon, answer):
     return False
 
 
+def _content_text(content):
+    """Message content can be a string or a list of parts; get the words out either way."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(p.get("text", "") if isinstance(p, dict) else str(p) for p in content)
+    return ""
+
+
 async def judge_call_api(system, user):
     """POST to an OpenAI-compatible chat endpoint. Returns the reply text or raises."""
     headers = {"Authorization": f"Bearer {JUDGE_API_KEY}", "Content-Type": "application/json",
                "X-Title": "MON GO"}
-    payload = {"model": JUDGE_MODEL, "max_tokens": 160, "temperature": 0.8,
+    payload = {"model": JUDGE_MODEL, "max_tokens": JUDGE_MAX_TOKENS, "temperature": 0.8,
+               "reasoning": {"enabled": False},          # a verdict, not an essay: no thinking needed
                "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
-    timeout = aiohttp.ClientTimeout(total=25)
+    timeout = aiohttp.ClientTimeout(total=40)
     async with aiohttp.ClientSession(timeout=timeout) as s:
-        # no redirects: a redirect silently drops the Authorization header and looks like a bad key
-        async with s.post(f"{JUDGE_BASE_URL}/chat/completions", headers=headers, json=payload,
-                          allow_redirects=False) as r:
-            body = await r.text()
-            if r.status != 200:
-                raise RuntimeError(f"judge HTTP {r.status}: {body[:300]}")
-            data = json.loads(body)
-            return data["choices"][0]["message"]["content"] or ""
+        async def post(body_json):
+            # no redirects: a redirect silently drops the Authorization header and looks like a bad key
+            async with s.post(f"{JUDGE_BASE_URL}/chat/completions", headers=headers, json=body_json,
+                              allow_redirects=False) as r:
+                return r.status, await r.text()
+
+        status, body = await post(payload)
+        if status == 400 and "reason" in body.lower():
+            # this model won't switch thinking off: keep it short and out of the answer instead
+            payload["reasoning"] = {"effort": "low", "exclude": True}
+            status, body = await post(payload)
+        if status != 200:
+            raise RuntimeError(f"judge HTTP {status}: {body[:300]}")
+        data = json.loads(body)
+        choice = (data.get("choices") or [{}])[0]
+        text = _content_text((choice.get("message") or {}).get("content"))
+        if not text.strip():
+            raise RuntimeError(f"judge gave an empty answer (finish_reason={choice.get('finish_reason')})")
+        return text
 
 
 def _parse_verdict(text):
-    m = re.search(r"\{.*\}", text or "", re.S)
-    if not m:
-        raise ValueError("no JSON in judge reply")
-    obj = json.loads(m.group(0))
-    caught = obj.get("caught")
-    if isinstance(caught, str):
-        caught = caught.strip().lower() in ("true", "yes", "1")
-    line = str(obj.get("line") or "").strip().strip('"')[:240]
-    return bool(caught), line
+    """Find the verdict however it's wrapped: bare JSON, a ```json fence, JSON inside chatter,
+    or (last resort) a 'caught: true' written out in words."""
+    t = text or ""
+    candidates = [m.group(0) for m in re.finditer(r"\{[^{}]*\}", t, re.S)]
+    greedy = re.search(r"\{.*\}", t, re.S)
+    if greedy:
+        candidates.append(greedy.group(0))
+    for c in candidates:
+        try:
+            obj = json.loads(c)
+        except Exception:
+            continue
+        if isinstance(obj, dict) and "caught" in obj:
+            caught = obj.get("caught")
+            if isinstance(caught, str):
+                caught = caught.strip().lower() in ("true", "yes", "1", "caught")
+            return bool(caught), str(obj.get("line") or "").strip().strip('"')[:240]
+    m = re.search(r'["\']?caught["\']?\s*[:=]\s*["\']?(true|false|yes|no)\b', t, re.I)
+    if m:
+        lm = re.search(r'["\']?line["\']?\s*[:=]\s*["\u201c]([^"\u201d\n]{1,240})', t, re.I)
+        return m.group(1).lower() in ("true", "yes"), (lm.group(1).strip() if lm else "")
+    raise ValueError(f"no verdict in judge reply: {t[:160]!r}")
 
 
 async def judge_selfcheck():
@@ -452,6 +489,10 @@ async def judge_selfcheck():
                     left = d.get("limit_remaining")
                     log.info("judge: key OK ✓ (%s · %s · %s)", hint, d.get("label") or "unnamed key",
                              f"${left:.2f} left on its limit" if isinstance(left, (int, float)) else "no limit")
+                    for gid in _guild_ids()[:1]:
+                        use_guild(gid)
+                        good, text = await judge_probe()
+                        (log.info if good else log.error)("judge: test verdict %s — %s", "OK ✓" if good else "FAILED", text)
                     return True
                 log.error("judge: OpenRouter REJECTED the key in %s (%s): HTTP %s %s — copy a fresh key from "
                           "openrouter.ai/keys into Railway; mons will use instinct until then",
@@ -483,15 +524,18 @@ async def judge(mon, answer, stat, who):
             '{"caught": true or false, "line": "your reaction, in character, at most 25 words"}'
         )
         user = f"{who} answered:\n<<<\n{answer[:1200]}\n>>>"
+        global last_judge_error
         try:
             caught, line = _parse_verdict(await judge_call_api(system, user))
+            last_judge_error = ""
             return caught, line, "judge"
         except Exception as e:
+            last_judge_error = str(e)[:300]
             log.warning("judge failed, using instinct: %s", e)
-    # Instinct: no key, over budget, or the call failed.
-    p = max(0.08, min(0.6, 0.55 - 0.035 * gap)) + (0.08 if len(answer) > 40 else 0)
+    # Instinct: no key, over budget, or the call failed. Generous enough that the game stays fun.
+    p = max(0.2, min(0.7, 0.7 - 0.02 * gap)) + (0.05 if len(answer) > 40 else 0)
     if mon["answer"]:
-        p = 0.05
+        p = 0.12          # a riddle mon whose answer was wrong: only the odd lucky guess
     caught = random.random() < p
     line = random.choice((FALLBACK_PASS if caught else FALLBACK_FAIL)[mon["type"]])
     return caught, line, "instinct"
@@ -1736,6 +1780,42 @@ def _close_guild_db(gid):
         _cur_db.set(None)
 
 
+async def judge_probe(mon=None):
+    """One real judge call on a sample answer. Returns (ok, text) for a human to read."""
+    if not JUDGE_API_KEY:
+        return False, f"No key set ({_JUDGE_KEY_VAR}), so mons decide by instinct."
+    mon = mon or q1("SELECT * FROM mons WHERE active=1 ORDER BY level DESC LIMIT 1")
+    if mon is None:
+        return False, "No mons to test with."
+    sample = "You're the loveliest, strangest thing I've seen all week, and I'd follow you anywhere."
+    _judge_calls.append(time.time())
+    try:
+        caught, line = _parse_verdict(await judge_call_api(
+            f"You are {mon['name']}, a creature in a Discord catching game. Someone answered your challenge "
+            f"\"{mon['question']}\". Reply with ONLY a JSON object: "
+            '{"caught": true or false, "line": "your reaction, in character, at most 25 words"}',
+            f"Their answer:\n<<<\n{sample}\n>>>"))
+        return True, f"{mon['name']} → caught={str(caught).lower()} · “{line}”"
+    except Exception as e:
+        return False, str(e)[:300]
+
+
+async def cmd_judge_test(message, rest):
+    mon = find_mon(rest) if rest.strip() else None
+    async with message.channel.typing() if hasattr(message.channel, "typing") else _nullctx():
+        ok_, text = await judge_probe(mon)
+    head = f"🧑‍⚖️ **Judge OK** ✓ ({JUDGE_MODEL})\n" if ok_ else f"⚠️ **Judge not working** ({JUDGE_MODEL})\n"
+    await message.channel.send(head + text, allowed_mentions=NONE_MENTIONS)
+
+
+class _nullctx:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *a):
+        return False
+
+
 async def cmd_reset(message, rest):
     gid = _guild_of(message.channel)
     key = (gid, message.author.id)
@@ -1852,6 +1932,9 @@ async def dispatch_command(message, text=None):
         await cmd_top(message, rest)
     elif cmd == "!pingme":
         await cmd_pingme(message, rest, boss)
+    elif cmd == "!mongo" and rest.lower().startswith("judge"):
+        if is_admin(message.author.id):
+            await cmd_judge_test(message, rest[5:])
     elif cmd == "!mongo" and rest.lower().startswith("reset"):
         if is_admin(message.author.id):
             await cmd_reset(message, rest[5:])
