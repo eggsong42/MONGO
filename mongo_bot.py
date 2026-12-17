@@ -135,6 +135,9 @@ CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS events(
   id INTEGER PRIMARY KEY, channel_id INTEGER, ends_at REAL, mult REAL DEFAULT 1,
   filter TEXT DEFAULT '', created_by INTEGER, created_at REAL);
+CREATE TABLE IF NOT EXISTS live_spawns(
+  channel_id INTEGER PRIMARY KEY, message_id INTEGER, mon_name TEXT, shiny INTEGER DEFAULT 0,
+  started REAL, expires REAL);
 CREATE INDEX IF NOT EXISTS caught_user ON caught(user_id);
 """
 
@@ -601,15 +604,18 @@ def spawn_ping_content(channel):
 def spawn_embed(sp, state="wild", by=None):
     m = sp.mon
     shiny = " ✨" if sp.shiny else ""
+    ends = int(sp.expires)
     if state == "wild":
         title = f"A wild {m['name']}{shiny} appeared!"
-        desc = f"**“{m['question']}”**"
+        # <t:…:R> is a Discord live timestamp: every client counts it down by itself
+        desc = f"**“{m['question']}”**\n\n⏳ Flees <t:{ends}:R>"
     elif state == "caught":
-        title = f"{m['name']}{shiny} was caught by {by}!"
-        desc = f"~~“{m['question']}”~~"
+        title = f"✅ {m['name']}{shiny} was caught by {by}!"
+        desc = f"~~“{m['question']}”~~\n\n🎉 Caught <t:{int(time.time())}:R>"
     else:
-        title = f"{m['name']}{shiny} fled…"
-        desc = f"*{m['flee_line']}*" if m["flee_line"] else "*It slipped away.*"
+        title = f"💨 {m['name']}{shiny} fled…"
+        line = f"*{m['flee_line']}*" if m["flee_line"] else "*It slipped away.*"
+        desc = f"{line}\n\nGone since <t:{ends}:t>. Keep an eye out for the next one."
     e = discord.Embed(title=title, description=desc,
                       color=TYPE_COLOR.get(m["type"], 0x888888) if state == "wild" else 0x55585E)
     e.add_field(name="Type", value=f"{TYPE_EMOJI.get(m['type'], '')} {m['type'].title()}")
@@ -617,8 +623,9 @@ def spawn_embed(sp, state="wild", by=None):
     e.add_field(name="Rarity", value=f"{RARITY_EMOJI.get(m['rarity'], '')} {m['rarity'].title()}")
     e.set_image(url="attachment://mon.png")
     if state == "wild":
-        e.set_footer(text=f"Answer with !catch <your answer> — or reply to this message. "
-                          f"It flees in {CATCH_WINDOW_MINUTES:g} min.")
+        e.set_footer(text="Answer with !catch <your answer> — or reply to this message.")
+    elif state == "fled":
+        e.set_footer(text="Fled — it can't be caught any more.")
     return e
 
 
@@ -643,6 +650,8 @@ async def do_spawn(channel, mon, shiny=None):
         return None
     sp.message_id = msg.id
     sp.message = msg
+    ex("INSERT OR REPLACE INTO live_spawns(channel_id,message_id,mon_name,shiny,started,expires) VALUES(?,?,?,?,?,?)",
+       (channel.id, msg.id, mon["name"], 1 if shiny else 0, sp.started, sp.expires))
     mark_seen(mon["name"], spawned=True)
     log.info("spawned %s%s in #%s", mon["name"], " (shiny)" if shiny else "", getattr(channel, "name", channel.id))
     return sp
@@ -654,6 +663,7 @@ async def expire_spawn(sp):
             return
         sp.done = True
     active_spawns.pop(sp.channel_id, None)
+    ex("DELETE FROM live_spawns WHERE channel_id=?", (sp.channel_id,))
     schedule_next(sp.channel_id)
     channel = _channel(sp.channel_id)
     if channel is None:
@@ -661,14 +671,46 @@ async def expire_spawn(sp):
     try:
         msg = getattr(sp, "message", None)
         if msg is not None:
-            await msg.edit(embed=spawn_embed(sp, "fled"))
-    except Exception:
-        pass
+            kw = {"embed": spawn_embed(sp, "fled")}
+            ghost = art_file(sp.mon, "silhouette")     # the art fades to a silhouette: clearly gone
+            if ghost:
+                kw["attachments"] = [ghost]
+            await msg.edit(**kw)
+    except Exception as e:
+        log.warning("couldn't mark the spawn as fled: %s", e)
     line = f" “{sp.mon['flee_line']}”" if sp.mon["flee_line"] else ""
     try:
         await channel.send(f"💨 *{sp.mon['name']} fled.*{line}", allowed_mentions=NONE_MENTIONS)
     except Exception as e:
         log.warning("flee message failed: %s", e)
+
+
+async def restore_spawns(gid):
+    """After a restart: pick up this server's mons that were still loose. Ones whose time ran out
+    while we were away get fled properly on the next tick (their post greys out)."""
+    n = 0
+    for r in q("SELECT * FROM live_spawns"):
+        cid = r["channel_id"]
+        if cid in active_spawns:
+            continue
+        channel, mon = _channel(cid), get_mon(r["mon_name"])
+        msg = None
+        if channel is not None and mon is not None:
+            try:
+                msg = await channel.fetch_message(r["message_id"])
+            except Exception:
+                msg = None
+        if msg is None:
+            ex("DELETE FROM live_spawns WHERE channel_id=?", (cid,))
+            continue
+        sp = Spawn(cid, mon, bool(r["shiny"]), gid)
+        sp.started, sp.expires = r["started"], r["expires"]
+        sp.message_id, sp.message = msg.id, msg
+        active_spawns[cid] = sp
+        n += 1
+    if n:
+        log.info("server %s: picked %d loose mon(s) back up after the restart", gid, n)
+    return n
 
 
 def _guild_ids():
@@ -792,6 +834,7 @@ async def handle_attempt(message, sp, answer):
         sp.done = True
     # ── caught ──
     active_spawns.pop(sp.channel_id, None)
+    ex("DELETE FROM live_spawns WHERE channel_id=?", (sp.channel_id,))
     schedule_next(sp.channel_id)
     first = player is None or (player["catches"] or 0) == 0
     ensure_player(author)
@@ -1728,6 +1771,11 @@ async def on_ready():
         if not guild_allowed(g.id):
             log.warning("server %s (%s) isn't in ALLOWED_GUILD_IDS — ignoring it", g.name, g.id)
             continue
+        use_guild(g.id)
+        try:
+            await restore_spawns(g.id)
+        except Exception as e:
+            log.warning("server %s: couldn't restore loose mons: %s", g.id, e)
         use_guild(g.id)
         n = q1("SELECT COUNT(*) AS n FROM mons")["n"]
         p = q1("SELECT COUNT(*) AS n FROM players WHERE catches>0")["n"]
