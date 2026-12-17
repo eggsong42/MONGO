@@ -72,6 +72,8 @@ SHINY_ODDS = int(_env_float("SHINY_ODDS", 100))                    # 1 in N; 0 =
 RENDER_SIZE = int(_env_float("RENDER_SIZE", 420))
 TICK_SECONDS = _env_float("TICK_SECONDS", 20)
 SPAWN_PING_ROLE_ID = int(os.getenv("SPAWN_PING_ROLE_ID", "0") or 0)
+# Who gets pinged when they catch something: "bots" (summons them for their little moment), "all", or "none"
+CATCH_PING = (os.getenv("CATCH_PING") or "bots").strip().lower()
 
 def clean_key(raw):
     """Forgive the usual paste accidents: spaces/newlines, wrapping quotes, a leading 'Bearer '."""
@@ -866,13 +868,33 @@ async def handle_attempt(message, sp, answer):
     f = art_file(mon, "shiny" if sp.shiny else None, filename="caught.png")
     if f:
         e.set_thumbnail(url="attachment://caught.png")
+    kwargs = {"embed": e, "allowed_mentions": NONE_MENTIONS}
+    if f:
+        kwargs["file"] = f
+    ping = CATCH_PING == "all" or (CATCH_PING == "bots" and getattr(author, "bot", False))
+    if ping:
+        # Bots read words, not embeds — so the news goes in the text, and the ping summons them.
+        said = f" It says: “{line}”" if line else ""
+        extra = " That was your first mon — welcome to MON GO!" if first else ""
+        evo = ""
+        if mon["evolves_to"]:
+            evo = f" It can evolve into something else for {mon['evolution_cost']} EP."
+        kwargs["content"] = (f"<@{author.id}> 🎉 You caught **{mon['name']}**{shiny}!{said} "
+                             f"(+{s_gain} {mon['type'].title()}, +{ep_gain} EP){extra}{evo}")[:1900]
+        kwargs["allowed_mentions"] = discord.AllowedMentions(everyone=False, roles=False,
+                                                             users=[discord.Object(id=author.id)], replied_user=True)
     try:
-        kwargs = {"embed": e, "allowed_mentions": NONE_MENTIONS}
-        if f:
-            kwargs["file"] = f
-        await message.channel.send(**kwargs)
+        if ping:
+            await message.reply(**kwargs)     # a reply to their winning answer, so they know which one won
+        else:
+            await message.channel.send(**kwargs)
     except Exception as ex_:
         log.warning("catch message failed: %s", ex_)
+        if ping:
+            try:                                  # their message may be gone: fall back to a plain ping
+                await message.channel.send(**kwargs)
+            except Exception:
+                pass
 
 
 # ══════════════════════════════════════════════════════════════════════════════
