@@ -919,15 +919,32 @@ async def spawn_loop():
 # ══════════════════════════════════════════════════════════════════════════════
 # CATCHING
 # ══════════════════════════════════════════════════════════════════════════════
-_CATCH_RE = re.compile(r"!catch\b", re.I)
+_CATCH_RE = re.compile(r"(?<![\w!])!catch\b", re.I)
+_CODE_RE = re.compile(r"```.*?(?:```|$)|`[^`\n]*`", re.S)
+
+
+def mask_code(text):
+    """Blank out `inline code` and ```code blocks``` (same length, newlines kept), so a command
+    written inside backticks is only being *talked about*, never run."""
+    return _CODE_RE.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), text or "")
+
+
+# Every command MON GO knows. A command fires wherever it sits in a message (sloppy is fine),
+# as long as it isn't inside backticks.
+_ANY_CMD_RE = re.compile(
+    r"(?<![\w!])!(?:my\s+mongo|mymongo|mongo|monhelp|team|dex|stats|evolve|mon|wild|top|pingme|masters|"
+    r"go|add|confirm|cancel|edit|list|spawn|event|channels|retire|unretire)\b", re.I)
 
 
 def extract_attempt(message, sp):
     """Is this message a go at the active mon? Returns the answer text or None."""
     text = message.content or ""
-    m = _CATCH_RE.search(text)
+    masked = mask_code(text)
+    m = _CATCH_RE.search(masked)
     if m:
         return text[m.end():].strip()
+    if _ANY_CMD_RE.search(masked):
+        return None                    # a reply that's really a command (e.g. !my mongo) isn't an answer
     ref = getattr(message, "reference", None)
     if ref is not None and getattr(ref, "message_id", None) == sp.message_id:
         return re.sub(r"<@!?\d+>", "", text).strip()
@@ -2174,8 +2191,13 @@ _MID_CMD_RE = re.compile(r"(?m)^[ \t>*_~`-]*(!(?:go|add\s+mon|confirm|cancel|edi
 
 async def dispatch_command(message, text=None):
     """Returns True if the message was a MON GO command."""
-    text = (message.content if text is None else text) or ""
-    text = text.strip()
+    if text is None:
+        content = message.content or ""
+        found = _ANY_CMD_RE.search(mask_code(content))
+        if not found:
+            return False
+        text = content[found.start():]
+    text = (text or "").strip()
     m = re.match(r"!([A-Za-z]+)", text)
     if not m:
         return False
@@ -2252,14 +2274,15 @@ def find_mid_command(message):
     text = message.content or ""
     if text.lstrip().startswith("!"):
         return None
-    m = _MID_CMD_RE.search(text)
+    masked = mask_code(text)
+    m = _MID_CMD_RE.search(masked)
     if m and not re.match(r"!add\s+mon\b", text[m.start(1):], re.I):
         return text[m.start(1):]
     m = re.search(r"!add\s+mon\b", text, re.I)     # anywhere — but only with a real form after it
     if m and "name" in parse_fields(text[m.end():]):
         return text[m.start():]
     if _pk(message) in pending_adds:
-        m = re.search(r"!(confirm|cancel)\b", text, re.I)
+        m = re.search(r"(?<![\w!])!(confirm|cancel)\b", masked, re.I)
         if m:
             return text[m.start():]
     return None
@@ -2284,7 +2307,7 @@ async def on_message(message):
             if answer is not None:
                 await handle_attempt(message, sp, answer)
                 return
-        elif _CATCH_RE.match((message.content or "").strip()):
+        elif _CATCH_RE.search(mask_code(message.content or "")):
             await message.channel.send("Nothing to catch here right now — keep an eye out.", allowed_mentions=NONE_MENTIONS)
             return
         # 2) the Master's art arriving for a waiting draft
@@ -2311,7 +2334,7 @@ def main():
         log.warning("saves: %s — not on a /data volume, so they'll reset on redeploy", DATA_DIR)
     if not MASTER_IDS:
         log.warning("MASTER_IDS isn't set — nobody holds the Mon Master key yet.")
-    log.info("BUILD mongo-5 (plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", JUDGE_MODEL)
+    log.info("BUILD mongo-5 (backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", JUDGE_MODEL)
     client.run(TOKEN, log_handler=None)
 
 
