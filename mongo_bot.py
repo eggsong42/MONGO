@@ -74,6 +74,9 @@ TICK_SECONDS = _env_float("TICK_SECONDS", 20)
 SPAWN_PING_ROLE_ID = int(os.getenv("SPAWN_PING_ROLE_ID", "0") or 0)
 # Who gets pinged when they catch something: "bots" (summons them for their little moment), "all", or "none"
 CATCH_PING = (os.getenv("CATCH_PING") or "bots").strip().lower()
+# A right answer (or a mon at/below your level) still has to stick: it rolls CATCH_CHANCE, else it breaks free.
+CATCH_CHANCE = max(0.0, min(1.0, _env_float("CATCH_CHANCE", 0.65)))
+CATCH_ATTEMPTS = max(1, int(_env_float("CATCH_ATTEMPTS", 2)))      # tries each per mon
 
 def clean_key(raw):
     """Forgive the usual paste accidents: spaces/newlines, wrapping quotes, a leading 'Bearer '."""
@@ -584,7 +587,7 @@ class Spawn:
         self.message_id = None
         self.started = time.time()
         self.expires = self.started + catch_window() * 60
-        self.attempted = set()
+        self.attempted = {}     # user_id -> tries used
         self.lock = asyncio.Lock()
         self.done = False
 
@@ -969,13 +972,14 @@ async def _react(message, emoji):
 
 async def handle_attempt(message, sp, answer):
     author = message.author
-    if author.id in sp.attempted:
-        await _react(message, "✋")                # one go each per mon
+    if sp.attempted.get(author.id, 0) >= CATCH_ATTEMPTS:
+        await _react(message, "✋")                # out of tries for this mon
         return
     if len(answer) < 2:
         await _react(message, "❓")
         return
-    sp.attempted.add(author.id)
+    sp.attempted[author.id] = sp.attempted.get(author.id, 0) + 1
+    left = CATCH_ATTEMPTS - sp.attempted[author.id]
     async with sp.lock:
         if sp.done:
             await _react(message, "💨")
@@ -991,12 +995,20 @@ async def handle_attempt(message, sp, answer):
             caught, line, source = True, mon["caught_line"] or "That's the answer.", "riddle"
         else:
             caught, line, source = await judge(mon, answer, stat, name)
+        broke_free = False
+        if caught and source in ("auto", "riddle") and random.random() >= CATCH_CHANCE:
+            caught, broke_free = False, True      # the right answer, but it wriggled loose
         if not caught:
-            await _react(message, "❌")
+            await _react(message, "💥" if broke_free else "❌")
             channel = message.channel
-            text = f"**{mon['name']}** isn't convinced, {name}."
-            if line:
-                text += f" *“{line}”*"
+            if broke_free:
+                text = f"💥 **{mon['name']}** broke free, {name}! Good answer, it just wriggled loose."
+            else:
+                text = f"**{mon['name']}** isn't convinced, {name}."
+                if line:
+                    text += f" *“{line}”*"
+            text += (f" You have **{left} more {'try' if left == 1 else 'tries'}**: `!catch <answer>` again."
+                     if left > 0 else " That was your last try at this one.")
             try:
                 await channel.send(text, allowed_mentions=NONE_MENTIONS)
             except Exception:
@@ -1031,9 +1043,13 @@ async def handle_attempt(message, sp, answer):
     said = f"\n*“{line}”*" if line else ""
     extra = (f"\nThat was {'your' if ping else 'their'} first mon — welcome to MON GO! "
              "Type `!my mongo` for your menu.") if first else ""
-    evo = f"\nIt can evolve into something else for {mon['evolution_cost']} EP." if mon["evolves_to"] else ""
+    evo = ""
+    if mon["evolves_to"]:
+        cmd = f"!evolve {mon['name']}" + (" shiny" if sp.shiny else "")
+        evo = f"\nIt can evolve for {mon['evolution_cost']} EP: `{cmd}`"
+    menu = "\n📖 **Type `!my mongo` for your menu: stats, EP, your dex, evolving and every command.**"
     who = f"<@{author.id}> 🎉 You caught" if ping else f"🎉 **{name}** caught"
-    kwargs = {"content": f"{who} **{mon['name']}**{shiny}!{said}\n{gains}{extra}{evo}"[:1900],
+    kwargs = {"content": f"{who} **{mon['name']}**{shiny}!{said}\n{gains}{extra}{evo}{menu}"[:1900],
               "allowed_mentions": NONE_MENTIONS}
     f = art_file(mon, "shiny" if sp.shiny else None, filename="caught.png")
     if f:
@@ -1142,34 +1158,40 @@ async def cmd_team(message, arg):
 async def cmd_dex(message, arg):
     mons = q("SELECT * FROM mons WHERE active=1 ORDER BY id")
     u = _target_user(message)
-    mine, shinies = set(), set()
-    for r in q("SELECT mon_name, MAX(shiny) AS sh FROM caught WHERE user_id=? GROUP BY mon_name", (u.id,)):
-        mine.add(r["mon_name"].lower())
-        if r["sh"]:
-            shinies.add(r["mon_name"].lower())
+    # normal and shiny catches are tracked separately: a shiny is its own dex entry
+    normal, shinies = set(), set()
+    for r in q("SELECT DISTINCT mon_name, shiny FROM caught WHERE user_id=?", (u.id,)):
+        (shinies if r["shiny"] else normal).add(r["mon_name"].lower())
     done, lines = set(), []
-    seen_n = 0
+    seen_n = shiny_n = 0
     for m in mons:
         if m["name"].lower() in done:
             continue
         line = chain_of(m)
-        parts = []
+        parts, sparts = [], []
         for x in line:
-            done.add(x["name"].lower())
-            if x["name"].lower() in mine:
-                parts.append(f"✅ **{x['name']}**{' ✨' if x['name'].lower() in shinies else ''}")
+            k = x["name"].lower()
+            done.add(k)
+            if k in normal:
+                parts.append(f"✅ **{x['name']}**")
                 seen_n += 1
-            elif is_seen(x["name"]):
+            elif k in shinies or is_seen(x["name"]):
                 parts.append(f"👁 {x['name']}")
                 seen_n += 1
             else:
                 parts.append("❔ ???")
+            if k in shinies:
+                sparts.append(f"✨ **{x['name']}**")
+                shiny_n += 1
         lines.append(f"{TYPE_EMOJI.get(line[0]['type'], '')} " + " → ".join(parts))
+        if sparts:
+            lines.append("    ↳ shiny: " + " · ".join(sparts))
     who = getattr(u, "display_name", None) or u.name
     title = "MON GO dex" if u.id == message.author.id else f"{who}'s MON GO dex"
-    e = discord.Embed(title=f"{title} · {seen_n}/{len(done)} discovered",
+    extra = f" · ✨ {shiny_n} shiny" if shiny_n else ""
+    e = discord.Embed(title=f"{title} · {seen_n}/{len(done)} discovered{extra}",
                       description="\n".join(lines)[:4000] or "Nothing roams yet.", color=0x9A8CC8)
-    e.set_footer(text="✅ caught · ✨ caught shiny · 👁 seen in the wild · ❔ undiscovered · !mon <name> for a closer look")
+    e.set_footer(text="✅ caught · ✨ caught shiny (its own line) · 👁 seen in the wild · ❔ undiscovered · !mon <name> for a closer look")
     await send_card(message, embed=e, allowed_mentions=NONE_MENTIONS)
 
 
@@ -1204,14 +1226,23 @@ async def cmd_mon(message, arg, master=False):
 
 
 async def cmd_evolve(message, arg):
+    # "!evolve Ember" evolves a normal one if you have it; "!evolve Ember shiny" evolves the shiny
+    want_shiny = False
+    m_sh = re.search(r"\s*(?:✨|\bshiny\b)\s*", arg or "", re.I)
+    if m_sh:
+        want_shiny = True
+        arg = (arg[:m_sh.start()] + " " + arg[m_sh.end():]).strip()
     mon = find_mon(arg)
     if not mon:
-        await message.channel.send("Evolve which mon? `!evolve <name>`", allowed_mentions=NONE_MENTIONS)
+        await message.channel.send("Evolve which mon? `!evolve <name>` (add `shiny` to evolve your shiny one)",
+                                   allowed_mentions=NONE_MENTIONS)
         return
-    row = q1("SELECT * FROM caught WHERE user_id=? AND mon_name=? ORDER BY shiny DESC, caught_at LIMIT 1",
+    order = "shiny DESC" if want_shiny else "shiny ASC"
+    row = q1(f"SELECT * FROM caught WHERE user_id=? AND mon_name=? ORDER BY {order}, caught_at LIMIT 1",
              (message.author.id, mon["name"]))
-    if not row:
-        await message.channel.send(f"You don't have a {mon['name']}.", allowed_mentions=NONE_MENTIONS)
+    if not row or (want_shiny and not row["shiny"]):
+        await message.channel.send(f"You don't have a {'shiny ' if want_shiny else ''}{mon['name']}.",
+                                   allowed_mentions=NONE_MENTIONS)
         return
     nxt = get_mon(mon["evolves_to"]) if mon["evolves_to"] else None
     if not nxt:
@@ -1319,13 +1350,17 @@ def player_menu(message):
                      f"🔥 Fight {p['fight']} · 🔮 Intellect {p['intellect']}")
         lines.append(f"**{p['ep']} EP** to spend · {p['catches']} caught" + (f" · ✨ {sh} shiny" if sh else ""))
         ready, later = [], []
-        for r in q("SELECT DISTINCT mon_name FROM caught WHERE user_id=? ORDER BY mon_name", (u.id,)):
+        for r in q("SELECT DISTINCT mon_name, shiny FROM caught WHERE user_id=? ORDER BY mon_name, shiny", (u.id,)):
             m = get_mon(r["mon_name"])
             if m and m["evolves_to"]:
                 cost = max(0, m["evolution_cost"] or 0)
-                (ready if p["ep"] >= cost else later).append(f"{m['name']} ({cost} EP)")
+                cmd = f"!evolve {m['name']}" + (" shiny" if r["shiny"] else "")
+                if p["ep"] >= cost:
+                    ready.append(f"`{cmd}` ({cost} EP)")
+                else:
+                    later.append(f"{m['name']}{' ✨' if r['shiny'] else ''} ({cost} EP)")
         if ready:
-            lines.append("🌟 **Ready to evolve:** " + ", ".join(ready) + " · `!evolve <name>`")
+            lines.append("🌟 **Ready to evolve:** " + ", ".join(ready))
         if later:
             lines.append("Saving up for: " + ", ".join(later))
     here = active_spawns.get(getattr(message.channel, "id", None))
@@ -1340,9 +1375,10 @@ HELP = (
     "**Commands** — mons spawn in the channels; answer their challenge to catch them.\n"
     "`!catch <answer>` — catch the mon here (or just reply to it)\n"
     "`!team` — every mon you've caught (✨ = shiny) · `!stats` — your stats and EP · `!dex` — the whole dex\n"
-    "`!mon <name>` — a closer look · `!evolve <name>` — spend EP to evolve\n"
+    "`!mon <name>` — a closer look · `!evolve <name>` — spend EP to evolve (add `shiny` for your shiny one)\n"
     "`!top` — leaderboard · `!wild` — how strong the wild is\n"
-    "If your stat in the mon's type is at least its level, it comes quietly. Otherwise it decides."
+    f"You get {CATCH_ATTEMPTS} tries per mon. If your stat in its type is at least its level, a good answer "
+    "usually catches it (it can still break free). Otherwise the mon decides."
 )
 
 
@@ -2334,7 +2370,7 @@ def main():
         log.warning("saves: %s — not on a /data volume, so they'll reset on redeploy", DATA_DIR)
     if not MASTER_IDS:
         log.warning("MASTER_IDS isn't set — nobody holds the Mon Master key yet.")
-    log.info("BUILD mongo-5 (backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", JUDGE_MODEL)
+    log.info("BUILD mongo-6 (catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
     client.run(TOKEN, log_handler=None)
 
 

@@ -86,7 +86,7 @@ Stage 1s are common, stage 2s rare, stage 3s legendary. You can `!edit` any of t
 
 ## How a catch plays out (so you can design for it)
 
-1. The mon appears with its question. Each player gets one go.
+1. The mon appears with its question. Each player gets two tries. Even a right answer can break free (65% catch chance; `CATCH_CHANCE` and `CATCH_ATTEMPTS` variables change that).
 2. If the player's stat is at least the mon's level, it's caught.
 3. If they're reaching higher, the mon decides in character. The first winning answer takes it.
 4. A catch is worth `1 + level/4` stat points and `1 + level/5` EP, with a bonus for reaching above your level and another for a shiny.
