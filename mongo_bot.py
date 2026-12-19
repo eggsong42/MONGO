@@ -101,6 +101,19 @@ TYPE_EMOJI = {"charm": "💗", "fight": "🔥", "intellect": "🔮"}
 TYPE_COLOR = {"charm": 0xF07AB8, "fight": 0x2F8A8F, "intellect": 0x9A8CC8}
 RARITIES = ("common", "uncommon", "rare", "legendary")
 RARITY_WEIGHT = {"common": 60, "uncommon": 25, "rare": 12, "legendary": 3}
+
+# ── How strong the wild is ─────────────────────────────────────────────────
+# Warm-up: for the first WARMUP_DAYS on a server, only mons up to START_CAP spawn.
+# After that the wild follows its trainers: the average of active players' best stat, plus HEADROOM.
+# Now and then a "stretch" mon up to STRETCH levels above the cap wanders in (STRETCH_WEIGHT as likely).
+# Evolved forms are rarer on top of their rarity: STAGE_WEIGHT.
+WARMUP_DAYS = _env_float("WARMUP_DAYS", 7)
+START_CAP = int(_env_float("START_CAP", 5))
+HEADROOM = int(_env_float("HEADROOM", 3))
+STRETCH = int(_env_float("STRETCH", 3))
+STRETCH_WEIGHT = _env_float("STRETCH_WEIGHT", 0.2)
+ACTIVE_DAYS = _env_float("ACTIVE_DAYS", 14)
+STAGE_WEIGHT = {1: 1.0, 2: _env_float("STAGE2_WEIGHT", 0.33), 3: _env_float("STAGE3_WEIGHT", 0.1)}
 RARITY_EMOJI = {"common": "⚪", "uncommon": "🟢", "rare": "🔷", "legendary": "🌟"}
 MAX_LEVEL = 50
 MAX_STAGES = 3
@@ -125,7 +138,8 @@ CREATE TABLE IF NOT EXISTS mons(
   rarity TEXT DEFAULT 'common', channels TEXT DEFAULT 'any',
   evolves_from TEXT DEFAULT '', evolves_to TEXT DEFAULT '', evolution_cost INTEGER DEFAULT 0,
   flee_line TEXT DEFAULT '', caught_line TEXT DEFAULT '',
-  svg TEXT NOT NULL, creator TEXT DEFAULT '', active INTEGER DEFAULT 1, created_at REAL);
+  svg TEXT NOT NULL, creator TEXT DEFAULT '', active INTEGER DEFAULT 1, created_at REAL,
+  look TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS players(
   user_id INTEGER PRIMARY KEY, name TEXT, is_bot INTEGER DEFAULT 0,
   charm INTEGER DEFAULT 0, fight INTEGER DEFAULT 0, intellect INTEGER DEFAULT 0,
@@ -158,6 +172,9 @@ def open_db(path):
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(SCHEMA)
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(mons)")}
+    if "look" not in cols:                                  # saves made before mons had a "look"
+        conn.execute("ALTER TABLE mons ADD COLUMN look TEXT DEFAULT ''")
     return conn
 
 
@@ -171,6 +188,9 @@ def use_guild(guild_id):
         _dbs[guild_id] = conn
         _cur_db.set(conn)
         n = seed_starters()
+        backfill_looks()
+        if not setting("born", ""):
+            set_setting("born", str(time.time()))     # the warm-up week counts from here
         log.info("server %s: %s save %s%s", guild_id, "new" if fresh else "loaded", path,
                  f" · seeded {n} starters" if n else "")
     _cur_db.set(conn)
@@ -220,14 +240,25 @@ def seed_starters():
     n = 0
     for m in data.get("mons", []):
         ex("INSERT INTO mons(name,type,level,question,answer,rarity,channels,evolves_from,evolves_to,"
-           "evolution_cost,flee_line,caught_line,svg,creator,active,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)",
+           "evolution_cost,flee_line,caught_line,svg,creator,active,created_at,look) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)",
            (m["name"], m["type"], int(m["level"]), m["question"], m.get("answer", ""), m.get("rarity", "common"),
             m.get("channels", "any"), m.get("evolves_from", ""), m.get("evolves_to", ""),
             int(m.get("evolution_cost", 0)), m.get("flee_line", ""), m.get("caught_line", ""),
-            m["svg"], m.get("creator", ""), time.time()))
+            m["svg"], m.get("creator", ""), time.time(), m.get("look", "")))
         n += 1
     log.info("seeded %d starter mons", n)
     return n
+
+
+def backfill_looks():
+    """Give starters their written description in older saves (never overwrites one someone wrote)."""
+    try:
+        data = json.load(open(STARTERS_PATH, encoding="utf-8"))
+    except Exception:
+        return
+    for m in data.get("mons", []):
+        if m.get("look"):
+            ex("UPDATE mons SET look=? WHERE name=? AND (look IS NULL OR look='')", (m["look"], m["name"]))
 
 
 def get_mon(name):
@@ -612,6 +643,35 @@ def eligible_mons(channel_id, flt=""):
     return out
 
 
+def wild_state():
+    """How strong the wild is on this server right now."""
+    now = time.time()
+    born = float(setting("born", "0") or 0) or now
+    days = (now - born) / 86400
+    rows = q("SELECT charm, fight, intellect FROM players WHERE user_id IN "
+             "(SELECT DISTINCT user_id FROM caught WHERE caught_at > ?)", (now - ACTIVE_DAYS * 86400,))
+    best = [max(r["charm"], r["fight"], r["intellect"]) for r in rows]
+    trainers = (sum(best) / len(best)) if best else 0.0
+    pinned = setting("wild_cap", "")
+    if pinned.isdigit():
+        return {"cap": int(pinned), "trainers": trainers, "active": len(best), "warm": False,
+                "days_left": 0, "pinned": True, "stretch": True}
+    warm = days < WARMUP_DAYS
+    cap = START_CAP if warm else max(START_CAP, int(round(trainers)) + HEADROOM)
+    return {"cap": cap, "trainers": trainers, "active": len(best), "warm": warm,
+            "days_left": max(0.0, WARMUP_DAYS - days), "pinned": False, "stretch": not warm}
+
+
+def spawn_weight(m, w):
+    """0 means it can't spawn right now."""
+    base = RARITY_WEIGHT.get(m["rarity"], 10) * STAGE_WEIGHT.get(min(stage_of(m), 3), 0.1)
+    if m["level"] <= w["cap"]:
+        return base
+    if w["stretch"] and m["level"] <= w["cap"] + STRETCH:
+        return base * STRETCH_WEIGHT
+    return 0.0
+
+
 def pick_mon(channel_id):
     flt = ""
     for e in active_events(channel_id):
@@ -621,8 +681,14 @@ def pick_mon(channel_id):
     pool = eligible_mons(channel_id, flt)
     if not pool:
         return None
-    weights = [RARITY_WEIGHT.get(m["rarity"], 10) for m in pool]
-    return random.choices(pool, weights=weights, k=1)[0]
+    if flt and flt not in TYPES and any(m["name"].lower() == flt.lower() for m in pool):
+        return random.choice(pool)        # the Master asked for this mon by name: no level cap
+    w = wild_state()
+    weighted = [(m, spawn_weight(m, w)) for m in pool]
+    weighted = [(m, x) for m, x in weighted if x > 0]
+    if not weighted:
+        return None                        # nothing here is low enough yet
+    return random.choices([m for m, _ in weighted], weights=[x for _, x in weighted], k=1)[0]
 
 
 def schedule_next(channel_id, soon=False):
@@ -647,6 +713,25 @@ def spawn_ping_content(channel):
     return (" ".join(parts) or None), allowed
 
 
+def spawn_text(sp, state="wild", by=None):
+    """The spawn post's words. Bots that can't see embeds or images (Starling, for one) read this."""
+    m = sp.mon
+    shiny = " ✨ **SHINY**" if sp.shiny else ""
+    if state == "wild":
+        bits = [f"🥭 **A wild {m['name']} appeared!**{shiny} "
+                f"{TYPE_EMOJI.get(m['type'], '')} {m['type'].title()} · Lv {m['level']} · {m['rarity']}"]
+        look = (m["look"] if "look" in m.keys() else "") or ""
+        if look:
+            bits.append(f"👀 *{look}*")
+        bits.append(f"💬 It asks: **“{m['question']}”**")
+        bits.append(f"⏳ Flees <t:{int(sp.expires)}:R> · catch it with `!catch <your answer>` (or reply to this) · "
+                    f"`!mongo` for your menu")
+        return "\n".join(bits)
+    if state == "caught":
+        return f"✅ **{m['name']}**{shiny} was caught by **{by}**."
+    return f"💨 **{m['name']}**{shiny} fled. It can't be caught any more."
+
+
 def spawn_embed(sp, state="wild", by=None):
     m = sp.mon
     shiny = " ✨" if sp.shiny else ""
@@ -669,7 +754,7 @@ def spawn_embed(sp, state="wild", by=None):
     e.add_field(name="Rarity", value=f"{RARITY_EMOJI.get(m['rarity'], '')} {m['rarity'].title()}")
     e.set_image(url="attachment://mon.png")
     if state == "wild":
-        e.set_footer(text="Answer with !catch <your answer> — or reply to this message.")
+        e.set_footer(text="Answer with !catch <your answer> — or reply to this message · !mongo for your menu")
     elif state == "fled":
         e.set_footer(text="Fled — it can't be caught any more.")
     return e
@@ -683,10 +768,12 @@ async def do_spawn(channel, mon, shiny=None):
         shiny = bool(SHINY_ODDS) and random.randint(1, SHINY_ODDS) == 1
     sp = Spawn(channel.id, mon, shiny, getattr(getattr(channel, "guild", None), "id", None))
     active_spawns[channel.id] = sp
-    content, allowed = spawn_ping_content(channel)
+    pings, allowed = spawn_ping_content(channel)
+    text = spawn_text(sp)
+    content = f"{pings}\n{text}" if pings else text
     f = art_file(mon, "shiny" if shiny else None)
     try:
-        kwargs = {"content": content, "embed": spawn_embed(sp), "allowed_mentions": allowed}
+        kwargs = {"content": content[:2000], "embed": spawn_embed(sp), "allowed_mentions": allowed}
         if f:
             kwargs["file"] = f
         msg = await channel.send(**kwargs)
@@ -717,7 +804,8 @@ async def expire_spawn(sp):
     try:
         msg = getattr(sp, "message", None)
         if msg is not None:
-            kw = {"embed": spawn_embed(sp, "fled")}
+            kw = {"content": spawn_text(sp, "fled"), "embed": spawn_embed(sp, "fled"),
+                  "allowed_mentions": NONE_MENTIONS}
             ghost = art_file(sp.mon, "silhouette")     # the art fades to a silhouette: clearly gone
             if ghost:
                 kw["attachments"] = [ghost]
@@ -895,7 +983,8 @@ async def handle_attempt(message, sp, answer):
     try:
         msg = getattr(sp, "message", None)
         if msg is not None:
-            await msg.edit(embed=spawn_embed(sp, "caught", by=name))
+            await msg.edit(content=spawn_text(sp, "caught", by=name), embed=spawn_embed(sp, "caught", by=name),
+                           allowed_mentions=NONE_MENTIONS)
     except Exception:
         pass
     shiny = " ✨" if sp.shiny else ""
@@ -944,6 +1033,29 @@ async def handle_attempt(message, sp, answer):
 # ══════════════════════════════════════════════════════════════════════════════
 # PLAYER COMMANDS
 # ══════════════════════════════════════════════════════════════════════════════
+def embed_text(e):
+    """An embed, flattened into plain words (some bots can't see embeds at all)."""
+    out = []
+    if e.title:
+        out.append(f"**{e.title}**")
+    if e.description:
+        out.append(str(e.description))
+    for fl in getattr(e, "fields", []) or []:
+        out.append(f"{fl.name}: {fl.value}")
+    ft = getattr(getattr(e, "footer", None), "text", None)
+    if ft:
+        out.append(f"-# {ft}")
+    return "\n".join(out)
+
+
+async def send_card(message, **kwargs):
+    """Send a player's card. When a bot asked, the words go in the text as well as the embed."""
+    e = kwargs.get("embed")
+    if e is not None and not kwargs.get("content") and getattr(message.author, "bot", False):
+        kwargs["content"] = embed_text(e)[:2000]
+    return await message.channel.send(**kwargs)
+
+
 def _target_user(message):
     for u in message.mentions or []:
         if client.user is None or u.id != client.user.id:
@@ -971,7 +1083,10 @@ async def cmd_stats(message, arg):
         e.add_field(name=f"{TYPE_EMOJI[t]} {t.title()}", value=f"`{_bar(p[t], top)}` **{p[t]}**", inline=False)
     e.add_field(name="Evolution points", value=str(p["ep"]))
     e.add_field(name="Mons caught", value=str(p["catches"]))
-    await message.channel.send(embed=e, allowed_mentions=NONE_MENTIONS)
+    sh = q1("SELECT COUNT(*) AS n FROM caught WHERE user_id=? AND shiny=1", (u.id,))["n"]
+    if sh:
+        e.add_field(name="Shinies", value=f"✨ {sh}")
+    await send_card(message, embed=e, allowed_mentions=NONE_MENTIONS)
 
 
 async def cmd_team(message, arg):
@@ -994,12 +1109,17 @@ async def cmd_team(message, arg):
     e = discord.Embed(title=f"{name}'s team", description="\n".join(lines)[:4000], color=0xF07AB8)
     if p:
         e.set_footer(text=f"💗 {p['charm']}  🔥 {p['fight']}  🔮 {p['intellect']}  ·  {p['ep']} EP")
-    await message.channel.send(embed=e, allowed_mentions=NONE_MENTIONS)
+    await send_card(message, embed=e, allowed_mentions=NONE_MENTIONS)
 
 
 async def cmd_dex(message, arg):
     mons = q("SELECT * FROM mons WHERE active=1 ORDER BY id")
-    mine = {r["mon_name"].lower() for r in q("SELECT DISTINCT mon_name FROM caught WHERE user_id=?", (message.author.id,))}
+    u = _target_user(message)
+    mine, shinies = set(), set()
+    for r in q("SELECT mon_name, MAX(shiny) AS sh FROM caught WHERE user_id=? GROUP BY mon_name", (u.id,)):
+        mine.add(r["mon_name"].lower())
+        if r["sh"]:
+            shinies.add(r["mon_name"].lower())
     done, lines = set(), []
     seen_n = 0
     for m in mons:
@@ -1010,7 +1130,7 @@ async def cmd_dex(message, arg):
         for x in line:
             done.add(x["name"].lower())
             if x["name"].lower() in mine:
-                parts.append(f"✅ **{x['name']}**")
+                parts.append(f"✅ **{x['name']}**{' ✨' if x['name'].lower() in shinies else ''}")
                 seen_n += 1
             elif is_seen(x["name"]):
                 parts.append(f"👁 {x['name']}")
@@ -1018,10 +1138,12 @@ async def cmd_dex(message, arg):
             else:
                 parts.append("❔ ???")
         lines.append(f"{TYPE_EMOJI.get(line[0]['type'], '')} " + " → ".join(parts))
-    e = discord.Embed(title=f"MON GO dex · {seen_n}/{len(done)} discovered",
+    who = getattr(u, "display_name", None) or u.name
+    title = "MON GO dex" if u.id == message.author.id else f"{who}'s MON GO dex"
+    e = discord.Embed(title=f"{title} · {seen_n}/{len(done)} discovered",
                       description="\n".join(lines)[:4000] or "Nothing roams yet.", color=0x9A8CC8)
-    e.set_footer(text="✅ you've caught it · 👁 seen in the wild · ❔ undiscovered · !mon <name> for a closer look")
-    await message.channel.send(embed=e, allowed_mentions=NONE_MENTIONS)
+    e.set_footer(text="✅ caught · ✨ caught shiny · 👁 seen in the wild · ❔ undiscovered · !mon <name> for a closer look")
+    await send_card(message, embed=e, allowed_mentions=NONE_MENTIONS)
 
 
 async def cmd_mon(message, arg, master=False):
@@ -1039,6 +1161,8 @@ async def cmd_mon(message, arg, master=False):
         e.add_field(name="Type", value=mon["type"].title())
         e.add_field(name="Level", value=str(mon["level"]))
         e.add_field(name="Rarity", value=f"{RARITY_EMOJI.get(mon['rarity'], '')} {mon['rarity'].title()}")
+        if mon["look"]:
+            e.add_field(name="Looks like", value=mon["look"], inline=False)
         e.add_field(name="Evolution line", value=" → ".join(
             (x["name"] if (master or is_seen(x["name"])) else "???") for x in chain_of(mon)), inline=False)
         if mon["creator"]:
@@ -1049,7 +1173,7 @@ async def cmd_mon(message, arg, master=False):
     kwargs = {"embed": e, "allowed_mentions": NONE_MENTIONS}
     if f:
         kwargs["file"] = f
-    await message.channel.send(**kwargs)
+    await send_card(message, **kwargs)
 
 
 async def cmd_evolve(message, arg):
@@ -1088,7 +1212,37 @@ async def cmd_evolve(message, arg):
     kwargs = {"embed": e, "allowed_mentions": NONE_MENTIONS}
     if f:
         kwargs["file"] = f
-    await message.channel.send(**kwargs)
+    await send_card(message, **kwargs)
+
+
+async def cmd_wild(message, rest, boss):
+    r = (rest or "").strip().lower()
+    if r.startswith("set") or r.startswith("auto"):
+        if not boss:
+            await message.channel.send("🗝️ Only the Mon Master can set the wild's level.", allowed_mentions=NONE_MENTIONS)
+            return
+        if r.startswith("auto"):
+            set_setting("wild_cap", "")
+        else:
+            n = re.sub(r"[^\d]", "", r)
+            if not n or not 1 <= int(n) <= MAX_LEVEL:
+                await message.channel.send(f"`!wild set <1–{MAX_LEVEL}>` or `!wild auto`", allowed_mentions=NONE_MENTIONS)
+                return
+            set_setting("wild_cap", str(int(n)))
+    w = wild_state()
+    if w["pinned"]:
+        text = (f"📌 **The wild is pinned at level {w['cap']}** by the Mon Master: mons up to Lv {w['cap']} roam, "
+                f"and now and then something up to Lv {w['cap'] + STRETCH}. (`!wild auto` to let it grow on its own.)")
+    elif w["warm"]:
+        d = w["days_left"]
+        left = f"{d:.0f} day{'s' if round(d) != 1 else ''}" if d >= 1 else f"{max(1, round(d * 24))} hours"
+        text = (f"🌱 **Warm-up: the wild is level {w['cap']}.** Only gentle mons (up to Lv {w['cap']}) roam for now. "
+                f"In {left} it starts growing with its trainers.")
+    else:
+        text = (f"🌿 **The wild is level {w['cap']}.** Its {w['active']} active trainer{'s' if w['active'] != 1 else ''} "
+                f"average level {w['trainers']:.0f}, so mons up to Lv {w['cap']} roam, and now and then something "
+                f"up to Lv {w['cap'] + STRETCH} wanders in. Evolved forms are rarer still.")
+    await message.channel.send(text, allowed_mentions=NONE_MENTIONS)
 
 
 async def cmd_top(message, arg):
@@ -1099,8 +1253,8 @@ async def cmd_top(message, arg):
     medals = ["🥇", "🥈", "🥉"] + ["▫️"] * 7
     lines = [f"{medals[i]} {'🤖 ' if r['is_bot'] else ''}**{r['name']}** — level {r['lvl']} · {r['catches']} caught"
              for i, r in enumerate(rows)]
-    await message.channel.send(embed=discord.Embed(title="Top trainers", description="\n".join(lines), color=0xFFD04A),
-                               allowed_mentions=NONE_MENTIONS)
+    await send_card(message, embed=discord.Embed(title="Top trainers", description="\n".join(lines), color=0xFFD04A),
+                    allowed_mentions=NONE_MENTIONS)
 
 
 async def cmd_pingme(message, arg, is_boss):
@@ -1120,12 +1274,44 @@ async def cmd_pingme(message, arg, is_boss):
                                allowed_mentions=NONE_MENTIONS)
 
 
+def player_menu(message):
+    """!mongo — your trainer card in words (readable by humans and bots alike), then the commands."""
+    u = message.author
+    name = getattr(u, "display_name", None) or u.name
+    p = get_player(u.id)
+    lines = [f"🥭 **MON GO · {name}**"]
+    if not p or not p["catches"]:
+        lines.append("You haven't caught a mon yet. When one appears, answer its question with "
+                     "`!catch <your answer>` (or reply to it). Your first catch makes you a trainer!")
+    else:
+        sh = q1("SELECT COUNT(*) AS n FROM caught WHERE user_id=? AND shiny=1", (u.id,))["n"]
+        lines.append(f"Trainer level **{p['charm'] + p['fight'] + p['intellect']}** · 💗 Charm {p['charm']} · "
+                     f"🔥 Fight {p['fight']} · 🔮 Intellect {p['intellect']}")
+        lines.append(f"**{p['ep']} EP** to spend · {p['catches']} caught" + (f" · ✨ {sh} shiny" if sh else ""))
+        ready, later = [], []
+        for r in q("SELECT DISTINCT mon_name FROM caught WHERE user_id=? ORDER BY mon_name", (u.id,)):
+            m = get_mon(r["mon_name"])
+            if m and m["evolves_to"]:
+                cost = max(0, m["evolution_cost"] or 0)
+                (ready if p["ep"] >= cost else later).append(f"{m['name']} ({cost} EP)")
+        if ready:
+            lines.append("🌟 **Ready to evolve:** " + ", ".join(ready) + " · `!evolve <name>`")
+        if later:
+            lines.append("Saving up for: " + ", ".join(later))
+    here = active_spawns.get(getattr(message.channel, "id", None))
+    if here and not here.done:
+        lines.append(f"👉 **{here.mon['name']}** is loose right here! It asks: “{here.mon['question']}”")
+    lines.append("")
+    lines.append(HELP)
+    return "\n".join(lines)
+
+
 HELP = (
-    "**MON GO** — mons spawn in the channels. Answer their challenge to catch them.\n"
+    "**Commands** — mons spawn in the channels; answer their challenge to catch them.\n"
     "`!catch <answer>` — catch the mon here (or just reply to it)\n"
-    "`!team` · `!stats` · `!dex` — your mons, your stats, the dex\n"
+    "`!team` — every mon you've caught (✨ = shiny) · `!stats` — your stats and EP · `!dex` — the whole dex\n"
     "`!mon <name>` — a closer look · `!evolve <name>` — spend EP to evolve\n"
-    "`!top` — leaderboard · `!pingme` — get pinged on spawns\n"
+    "`!top` — leaderboard · `!pingme` — get pinged on spawns · `!wild` — how strong the wild is\n"
     "If your stat in the mon's type is at least its level, it comes quietly. Otherwise it decides."
 )
 
@@ -1140,6 +1326,7 @@ TEMPLATE = (
     "level: 3\n"
     "rarity: common\n"
     "channels: any\n"
+    "look: a tiny glowing moth with a lantern for a tail\n"
     "question: Say something that would make a stranger smile.\n"
     "answer: \n"
     "evolves_from: \n"
@@ -1156,6 +1343,7 @@ GO_MENU = (
     "```\n" + TEMPLATE + "\n```"
     "• **type**: charm / fight / intellect · **level**: 1–50 (players catch it free once their stat reaches this)\n"
     "• **rarity**: common / uncommon / rare / legendary · **channels**: `any` (the wild channels) or #channel mentions\n"
+    "• **look**: one line on what it looks like — bots that can't see pictures read this\n"
     "• **answer** (optional, for riddles): accepted answers, separated by `|`\n"
     "• **evolves_from** (optional): the mon this evolves from · **evolve_cost**: EP to evolve that one into this\n"
     "• **flee** / **caught** (optional): what it says when it escapes / when it's caught\n"
@@ -1165,7 +1353,9 @@ GO_MENU = (
     "**`!event #channel|all <minutes> [x3] [type or mon]`** — e.g. `!event #general 60 x3 charm` · "
     "`!event list` · `!event stop`\n"
     "**`!channels`** · `!channels add #a #b` · `!channels remove #a` — where `any` mons roam\n"
-    "**`!retire <mon>`** / **`!unretire <mon>`** — stop or restart it spawning"
+    "**`!retire <mon>`** / **`!unretire <mon>`** — stop or restart it spawning\n"
+    "**`!wild`** — how strong the wild is (it starts gentle and grows with the trainers) · "
+    "`!wild set 20` pins it · `!wild auto` lets it grow"
 )
 
 FIELD_ALIASES = {
@@ -1175,6 +1365,7 @@ FIELD_ALIASES = {
     "evolve_from": "evolves_from", "evolve_cost": "evolve_cost", "evolve cost": "evolve_cost",
     "evolution_cost": "evolve_cost", "cost": "evolve_cost", "flee": "flee", "flee_line": "flee",
     "caught": "caught", "caught_line": "caught", "active": "active", "creator": "creator",
+    "look": "look", "looks": "look", "description": "look", "appearance": "look",
 }
 _FIELD_RE = re.compile(r"^[\s>\-*•]*\**\s*([a-zA-Z_ ]{2,16}?)\s*\**\s*[:=]\s*\**\s*(.*?)\s*$")
 
@@ -1387,6 +1578,7 @@ def validate_draft(f, guild, editing=None):
         problems.append("**question** is needed (up to 300 characters).")
     d["question"] = qn
     d["answer"] = f.get("answer", editing["answer"] if editing else "").strip()[:200]
+    d["look"] = f.get("look", (editing["look"] or "") if editing else "").strip()[:240]
     d["flee_line"] = f.get("flee", editing["flee_line"] if editing else "").strip()[:240]
     d["caught_line"] = f.get("caught", editing["caught_line"] if editing else "").strip()[:240]
     ef = f.get("evolves_from", editing["evolves_from"] if editing else "").strip()
@@ -1425,6 +1617,8 @@ def draft_embed(d, title):
     e.add_field(name="Level", value=str(d["level"]))
     e.add_field(name="Rarity", value=f"{RARITY_EMOJI.get(d['rarity'], '')} {d['rarity']}")
     e.add_field(name="Roams", value=channels_text(d["channels"]), inline=False)
+    if d.get("look"):
+        e.add_field(name="Looks like", value=d["look"], inline=False)
     if d.get("evolves_from"):
         cost = d["evolve_cost"] if d.get("evolve_cost") is not None else "default"
         e.add_field(name="Evolves from", value=f"{d['evolves_from']} (cost: {cost} EP)", inline=False)
@@ -1501,9 +1695,9 @@ async def maybe_take_art(message):
 
 def save_new_mon(d, svg, creator):
     ex("INSERT INTO mons(name,type,level,question,answer,rarity,channels,evolves_from,evolves_to,evolution_cost,"
-       "flee_line,caught_line,svg,creator,active,created_at) VALUES(?,?,?,?,?,?,?,?,'',0,?,?,?,?,1,?)",
+       "flee_line,caught_line,svg,creator,active,created_at,look) VALUES(?,?,?,?,?,?,?,?,'',0,?,?,?,?,1,?,?)",
        (d["name"], d["type"], d["level"], d["question"], d["answer"], d["rarity"], d["channels"],
-        d["evolves_from"], d["flee_line"], d["caught_line"], svg, creator, time.time()))
+        d["evolves_from"], d["flee_line"], d["caught_line"], svg, creator, time.time(), d.get("look", "")))
     if d["evolves_from"]:
         parent = get_mon(d["evolves_from"])
         cost = d["evolve_cost"] if d.get("evolve_cost") is not None else (7 if stage_of(parent) == 1 else 20)
@@ -1561,9 +1755,10 @@ async def cmd_edit(message, rest):
         await message.reply("Couldn't apply that:\n• " + "\n• ".join(problems), allowed_mentions=SUMMON_MENTIONS)
         return
     old = mon["name"]
-    ex("UPDATE mons SET name=?,type=?,level=?,question=?,answer=?,rarity=?,channels=?,flee_line=?,caught_line=? WHERE id=?",
+    ex("UPDATE mons SET name=?,type=?,level=?,question=?,answer=?,rarity=?,channels=?,flee_line=?,caught_line=?,look=? "
+       "WHERE id=?",
        (d["name"], d["type"], d["level"], d["question"], d["answer"], d["rarity"], d["channels"],
-        d["flee_line"], d["caught_line"], mon["id"]))
+        d["flee_line"], d["caught_line"], d.get("look", ""), mon["id"]))
     if svg:
         ex("UPDATE mons SET svg=? WHERE id=?", (svg, mon["id"]))
     if "active" in d:
@@ -1902,7 +2097,7 @@ async def on_guild_join(guild):
 
 MASTER_CMDS = ("!go", "!add", "!confirm", "!cancel", "!edit", "!list", "!spawn", "!event", "!channels",
                "!retire", "!unretire")
-_MID_CMD_RE = re.compile(r"(?m)^[ \t>*_~`-]*(!(?:go|add\s+mon|confirm|cancel|edit|list|spawn|event|channels|retire|unretire)\b)",
+_MID_CMD_RE = re.compile(r"(?m)^[ \t>*_~`-]*(!(?:go|add\s+mon|confirm|cancel|edit|list|spawn|event|channels|retire|unretire|wild\s+(?:set|auto))\b)",
                          re.I)
 
 
@@ -1928,6 +2123,8 @@ async def dispatch_command(message, text=None):
         await cmd_evolve(message, rest)
     elif cmd == "!mon":
         await cmd_mon(message, rest, master=boss)
+    elif cmd == "!wild":
+        await cmd_wild(message, rest, boss)
     elif cmd == "!top":
         await cmd_top(message, rest)
     elif cmd == "!pingme":
@@ -1938,8 +2135,8 @@ async def dispatch_command(message, text=None):
     elif cmd == "!mongo" and rest.lower().startswith("reset"):
         if is_admin(message.author.id):
             await cmd_reset(message, rest[5:])
-    elif cmd in ("!mongo", "!monhelp"):
-        await message.channel.send(HELP, allowed_mentions=NONE_MENTIONS)
+    elif cmd in ("!mongo", "!monhelp", "!me", "!menu"):
+        await message.channel.send(player_menu(message)[:2000], allowed_mentions=NONE_MENTIONS)
     elif cmd == "!masters":
         if is_admin(message.author.id):
             await cmd_masters(message, rest)
@@ -2041,7 +2238,7 @@ def main():
         log.warning("saves: %s — not on a /data volume, so they'll reset on redeploy", DATA_DIR)
     if not MASTER_IDS:
         log.warning("MASTER_IDS isn't set — nobody holds the Mon Master key yet.")
-    log.info("BUILD mongo-2 (one save per server · spawns · catches · judge=%s · master tools)", JUDGE_MODEL)
+    log.info("BUILD mongo-3 (spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", JUDGE_MODEL)
     client.run(TOKEN, log_handler=None)
 
 

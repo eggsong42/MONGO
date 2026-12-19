@@ -19,6 +19,7 @@ type: charm
 level: 3
 rarity: common
 channels: any
+look: a tiny glowing moth with a lantern for a tail
 question: Say something that would make a stranger smile.
 answer:
 evolves_from:
@@ -41,6 +42,7 @@ MON GO replies with a preview. Answer **`!confirm`** to make it real, **`!cancel
   - final stage: 30–40
   - mythic one-offs: up to 50
 - **rarity**: `common` (weight 60) · `uncommon` (25) · `rare` (12) · `legendary` (3).
+- **look**: one line describing what your drawing shows. It goes in the spawn post's words, because some bots (Starling, for one) can't see pictures or embeds at all. Without it they're catching blind.
 - **channels**: `any` means it roams the wild channels (see `!channels`). Or list `#channel` mentions to make it a local: it'll only ever appear there.
 - **question**: the challenge the mon throws out, in its own voice. What works for each type:
   - charm mons want flattering, seducing, charming
