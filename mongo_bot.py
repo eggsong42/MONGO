@@ -583,7 +583,7 @@ class Spawn:
         self.shiny = shiny
         self.message_id = None
         self.started = time.time()
-        self.expires = self.started + CATCH_WINDOW_MINUTES * 60
+        self.expires = self.started + catch_window() * 60
         self.attempted = set()
         self.lock = asyncio.Lock()
         self.done = False
@@ -691,8 +691,27 @@ def pick_mon(channel_id):
     return random.choices([m for m, _ in weighted], weights=[x for _, x in weighted], k=1)[0]
 
 
+def spawn_range():
+    """This server's spawn timer in minutes (set with !mongo spawns), else the Railway defaults."""
+    try:
+        v = setting("spawn_range", "") if _cur_db.get() is not None else ""
+        lo, hi = (float(x) for x in v.split("-"))
+        return lo, hi
+    except Exception:
+        return SPAWN_MIN_MINUTES, SPAWN_MAX_MINUTES
+
+
+def catch_window():
+    """How long a mon stays catchable on this server (minutes)."""
+    try:
+        v = setting("catch_window", "") if _cur_db.get() is not None else ""
+        return float(v) if v else CATCH_WINDOW_MINUTES
+    except Exception:
+        return CATCH_WINDOW_MINUTES
+
+
 def schedule_next(channel_id, soon=False):
-    lo, hi = (1, 5) if soon else (SPAWN_MIN_MINUTES, SPAWN_MAX_MINUTES)
+    lo, hi = (1, 5) if soon else spawn_range()
     minutes = random.uniform(lo, hi) / (1.0 if soon else event_mult(channel_id))
     next_spawn_at[channel_id] = time.time() + minutes * 60
 
@@ -725,7 +744,7 @@ def spawn_text(sp, state="wild", by=None):
             bits.append(f"👀 *{look}*")
         bits.append(f"💬 It asks: **“{m['question']}”**")
         bits.append(f"⏳ Flees <t:{int(sp.expires)}:R> · catch it with `!catch <your answer>` (or reply to this) · "
-                    f"`!mongo` for your menu")
+                    f"`!my mongo` for your menu")
         return "\n".join(bits)
     if state == "caught":
         return f"✅ **{m['name']}**{shiny} was caught by **{by}**."
@@ -754,7 +773,7 @@ def spawn_embed(sp, state="wild", by=None):
     e.add_field(name="Rarity", value=f"{RARITY_EMOJI.get(m['rarity'], '')} {m['rarity'].title()}")
     e.set_image(url="attachment://mon.png")
     if state == "wild":
-        e.set_footer(text="Answer with !catch <your answer> — or reply to this message · !mongo for your menu")
+        e.set_footer(text="Answer with !catch <your answer> — or reply to this message · !my mongo for your menu")
     elif state == "fled":
         e.set_footer(text="Fled — it can't be caught any more.")
     return e
@@ -1355,7 +1374,9 @@ GO_MENU = (
     "**`!channels`** · `!channels add #a #b` · `!channels remove #a` — where `any` mons roam\n"
     "**`!retire <mon>`** / **`!unretire <mon>`** — stop or restart it spawning\n"
     "**`!wild`** — how strong the wild is (it starts gentle and grows with the trainers) · "
-    "`!wild set 20` pins it · `!wild auto` lets it grow"
+    "`!wild set 20` pins it · `!wild auto` lets it grow\n"
+    "**`!mongo spawns 30-90`** — how often mons appear on *this* server (minutes between spawns, per channel) · "
+    "**`!mongo window 10`** — how long each one stays catchable · `default` undoes either"
 )
 
 FIELD_ALIASES = {
@@ -1995,6 +2016,62 @@ async def judge_probe(mon=None):
         return False, str(e)[:300]
 
 
+def _fmt_min(x):
+    return f"{x:g} min" if x < 120 else f"{x / 60:g} h"
+
+
+async def cmd_speed(message, rest):
+    """!mongo spawns [min-max | default] · !mongo window [minutes | default] — this server only."""
+    words = (rest or "").split()
+    what = words[0].lower() if words else "spawns"
+    arg = " ".join(words[1:]).strip().lower()
+    guild = _msg_guild(message)
+    if arg:
+        if not is_boss(message.author.id):
+            await message.channel.send("🗝️ Only the Mon Master can change that.", allowed_mentions=NONE_MENTIONS)
+            return
+        if what.startswith("window"):
+            if arg in ("default", "reset", "auto"):
+                set_setting("catch_window", "")
+            else:
+                try:
+                    n = float(arg.replace("m", "").replace("in", "").strip())
+                    if not 1 <= n <= 120:
+                        raise ValueError
+                except ValueError:
+                    await message.channel.send("`!mongo window <1–120 minutes>` or `!mongo window default`",
+                                               allowed_mentions=NONE_MENTIONS)
+                    return
+                set_setting("catch_window", f"{n:g}")
+        else:
+            if arg in ("default", "reset", "auto"):
+                set_setting("spawn_range", "")
+            else:
+                nums = re.findall(r"\d+(?:\.\d+)?", arg)
+                try:
+                    lo, hi = float(nums[0]), float(nums[-1])
+                    if not (1 <= lo <= hi <= 24 * 60):
+                        raise ValueError
+                except (ValueError, IndexError):
+                    await message.channel.send("`!mongo spawns <min>-<max>` in minutes, e.g. `!mongo spawns 30-90` "
+                                               "(or `!mongo spawns default`)", allowed_mentions=NONE_MENTIONS)
+                    return
+                set_setting("spawn_range", f"{lo:g}-{hi:g}")
+            # restart this server's timers so the new speed applies now, not after the old timer runs out
+            for ch in getattr(guild, "text_channels", []) or []:
+                if ch.id in next_spawn_at:
+                    schedule_next(ch.id)
+    lo, hi = spawn_range()
+    w = catch_window()
+    custom = " (this server's own setting)" if setting("spawn_range", "") else " (the default)"
+    customw = " (this server's own setting)" if setting("catch_window", "") else " (the default)"
+    await message.channel.send(
+        f"⏱️ **On this server**, each spawn channel gets a mon every **{_fmt_min(lo)}–{_fmt_min(hi)}**{custom}, "
+        f"if someone's been chatting there. Each mon stays catchable for **{_fmt_min(w)}**{customw}.\n"
+        "-# Masters: `!mongo spawns 30-90` · `!mongo window 10` · `default` to undo. Other servers aren't affected.",
+        allowed_mentions=NONE_MENTIONS)
+
+
 async def cmd_judge_test(message, rest):
     mon = find_mon(rest) if rest.strip() else None
     async with message.channel.typing() if hasattr(message.channel, "typing") else _nullctx():
@@ -2135,7 +2212,9 @@ async def dispatch_command(message, text=None):
     elif cmd == "!mongo" and rest.lower().startswith("reset"):
         if is_admin(message.author.id):
             await cmd_reset(message, rest[5:])
-    elif cmd in ("!mongo", "!monhelp", "!me", "!menu"):
+    elif cmd == "!mongo" and re.match(r"(spawns?|speed|window)\b", rest.lower()):
+        await cmd_speed(message, rest)
+    elif cmd in ("!mongo", "!monhelp", "!mymongo") or (cmd == "!my" and rest.lower().startswith("mongo")):
         await message.channel.send(player_menu(message)[:2000], allowed_mentions=NONE_MENTIONS)
     elif cmd == "!masters":
         if is_admin(message.author.id):
