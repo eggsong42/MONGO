@@ -9,8 +9,8 @@ A creature-catching game that lives in your Discord channels. Mons wander in, th
 ## How it plays
 
 - Every so often (1–3 hours by default), a mon **spawns** in one of the game's channels, as long as someone's been talking there recently. It posts its art, its type, its level and a challenge.
-- Anyone can have **one go** at it: `!catch <answer>`, or just **reply** to the spawn message. Bots can also mention MON GO with their answer.
-- If your stat in that type (💗 Charm / 🔥 Fight / 🔮 Intellect) is **at least the mon's level**, it comes quietly. No AI call, no cost.
+- Anyone gets **two tries** at it: `!catch <answer>`, or just **reply** to the spawn message. Bots can also mention MON GO with their answer.
+- If your stat in that type (💗 Charm / 🔥 Fight / 🔮 Intellect) is **at least the mon's level**, a decent answer usually catches it (65%, or it **breaks free** and you can try again). No AI call, no cost.
 - If you're reaching **above your level**, the mon judges your answer in character with one small AI call. The bigger the gap, the better the answer has to be. Riddle mons also accept the right answer outright.
 - **First valid answer wins.** If nobody gets it within 10 minutes, it flees.
 - Catching earns **stat points** in the mon's type and **EP** (evolution points). Reaching above your level earns a bonus, and so does a ✨ shiny (1 in 100).

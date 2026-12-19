@@ -74,6 +74,9 @@ TICK_SECONDS = _env_float("TICK_SECONDS", 20)
 SPAWN_PING_ROLE_ID = int(os.getenv("SPAWN_PING_ROLE_ID", "0") or 0)
 # Who gets pinged when they catch something: "bots" (summons them for their little moment), "all", or "none"
 CATCH_PING = (os.getenv("CATCH_PING") or "bots").strip().lower()
+# A right answer (or a mon at/below your level) still has to stick: it rolls CATCH_CHANCE, else it breaks free.
+CATCH_CHANCE = max(0.0, min(1.0, _env_float("CATCH_CHANCE", 0.65)))
+CATCH_ATTEMPTS = max(1, int(_env_float("CATCH_ATTEMPTS", 2)))      # tries each per mon
 
 def clean_key(raw):
     """Forgive the usual paste accidents: spaces/newlines, wrapping quotes, a leading 'Bearer '."""
@@ -584,7 +587,7 @@ class Spawn:
         self.message_id = None
         self.started = time.time()
         self.expires = self.started + catch_window() * 60
-        self.attempted = set()
+        self.attempted = {}     # user_id -> tries used
         self.lock = asyncio.Lock()
         self.done = False
 
@@ -969,13 +972,14 @@ async def _react(message, emoji):
 
 async def handle_attempt(message, sp, answer):
     author = message.author
-    if author.id in sp.attempted:
-        await _react(message, "✋")                # one go each per mon
+    if sp.attempted.get(author.id, 0) >= CATCH_ATTEMPTS:
+        await _react(message, "✋")                # out of tries for this mon
         return
     if len(answer) < 2:
         await _react(message, "❓")
         return
-    sp.attempted.add(author.id)
+    sp.attempted[author.id] = sp.attempted.get(author.id, 0) + 1
+    left = CATCH_ATTEMPTS - sp.attempted[author.id]
     async with sp.lock:
         if sp.done:
             await _react(message, "💨")
@@ -991,12 +995,20 @@ async def handle_attempt(message, sp, answer):
             caught, line, source = True, mon["caught_line"] or "That's the answer.", "riddle"
         else:
             caught, line, source = await judge(mon, answer, stat, name)
+        broke_free = False
+        if caught and source in ("auto", "riddle") and random.random() >= CATCH_CHANCE:
+            caught, broke_free = False, True      # the right answer, but it wriggled loose
         if not caught:
-            await _react(message, "❌")
+            await _react(message, "💥" if broke_free else "❌")
             channel = message.channel
-            text = f"**{mon['name']}** isn't convinced, {name}."
-            if line:
-                text += f" *“{line}”*"
+            if broke_free:
+                text = f"💥 **{mon['name']}** broke free, {name}! Good answer, it just wriggled loose."
+            else:
+                text = f"**{mon['name']}** isn't convinced, {name}."
+                if line:
+                    text += f" *“{line}”*"
+            text += (f" You have **{left} more {'try' if left == 1 else 'tries'}**: `!catch <answer>` again."
+                     if left > 0 else " That was your last try at this one.")
             try:
                 await channel.send(text, allowed_mentions=NONE_MENTIONS)
             except Exception:
@@ -1365,7 +1377,8 @@ HELP = (
     "`!team` — every mon you've caught (✨ = shiny) · `!stats` — your stats and EP · `!dex` — the whole dex\n"
     "`!mon <name>` — a closer look · `!evolve <name>` — spend EP to evolve (add `shiny` for your shiny one)\n"
     "`!top` — leaderboard · `!wild` — how strong the wild is\n"
-    "If your stat in the mon's type is at least its level, it comes quietly. Otherwise it decides."
+    f"You get {CATCH_ATTEMPTS} tries per mon. If your stat in its type is at least its level, a good answer "
+    "usually catches it (it can still break free). Otherwise the mon decides."
 )
 
 
@@ -2357,7 +2370,7 @@ def main():
         log.warning("saves: %s — not on a /data volume, so they'll reset on redeploy", DATA_DIR)
     if not MASTER_IDS:
         log.warning("MASTER_IDS isn't set — nobody holds the Mon Master key yet.")
-    log.info("BUILD mongo-6 (shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", JUDGE_MODEL)
+    log.info("BUILD mongo-6 (catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
     client.run(TOKEN, log_handler=None)
 
 
