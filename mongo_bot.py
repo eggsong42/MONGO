@@ -743,8 +743,8 @@ def spawn_text(sp, state="wild", by=None):
         if look:
             bits.append(f"👀 *{look}*")
         bits.append(f"💬 It asks: **“{m['question']}”**")
-        bits.append(f"⏳ Flees <t:{int(sp.expires)}:R> · catch it with `!catch <your answer>` (or reply to this) · "
-                    f"`!my mongo` for your menu")
+        bits.append(f"⏳ Flees <t:{int(sp.expires)}:R> · catch it with `!catch <your answer>` (or reply to this)")
+        bits.append("📖 **Trainers:** type `!my mongo` for your menu: stats, EP, your dex, evolving and every command.")
         return "\n".join(bits)
     if state == "caught":
         return f"✅ **{m['name']}**{shiny} was caught by **{by}**."
@@ -1277,13 +1277,16 @@ async def cmd_top(message, arg):
 
 
 async def cmd_pingme(message, arg, is_boss):
-    u = message.author
+    """Masters only: opt someone (usually a bot friend, who only wakes when mentioned) in or out of spawn pings."""
+    if not is_boss:
+        await message.channel.send("🔕 Spawn pings are handed out by the Mon Master.", allowed_mentions=NONE_MENTIONS)
+        return
     others = [x for x in (message.mentions or []) if client.user is None or x.id != client.user.id]
-    if others:
-        if not is_boss:
-            await message.channel.send("You can only change your own pings.", allowed_mentions=NONE_MENTIONS)
-            return
-        u = others[0]
+    if not others:
+        await message.channel.send("`!pingme @someone` — turns spawn pings on or off for them.",
+                                   allowed_mentions=NONE_MENTIONS)
+        return
+    u = others[0]
     ensure_player(u)
     p = get_player(u.id)
     new = 0 if p["ping"] else 1
@@ -1330,7 +1333,7 @@ HELP = (
     "`!catch <answer>` — catch the mon here (or just reply to it)\n"
     "`!team` — every mon you've caught (✨ = shiny) · `!stats` — your stats and EP · `!dex` — the whole dex\n"
     "`!mon <name>` — a closer look · `!evolve <name>` — spend EP to evolve\n"
-    "`!top` — leaderboard · `!pingme` — get pinged on spawns · `!wild` — how strong the wild is\n"
+    "`!top` — leaderboard · `!wild` — how strong the wild is\n"
     "If your stat in the mon's type is at least its level, it comes quietly. Otherwise it decides."
 )
 
@@ -2317,7 +2320,7 @@ def main():
         log.warning("saves: %s — not on a /data volume, so they'll reset on redeploy", DATA_DIR)
     if not MASTER_IDS:
         log.warning("MASTER_IDS isn't set — nobody holds the Mon Master key yet.")
-    log.info("BUILD mongo-3 (spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", JUDGE_MODEL)
+    log.info("BUILD mongo-4 (master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", JUDGE_MODEL)
     client.run(TOKEN, log_handler=None)
 
 

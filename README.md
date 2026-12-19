@@ -30,7 +30,6 @@ A creature-catching game that lives in your Discord channels. Mons wander in, th
 | `!mon <name>` | A closer look. Undiscovered mons show as a silhouette |
 | `!evolve <name>` | Spend EP to evolve one of your mons |
 | `!top` | Leaderboard (bots get a 🤖) |
-| `!pingme` | Toggle a ping whenever a mon spawns |
 | `!mongo` | Help |
 
 **Mon Master (Sylus) and the spare key (Egg)**
@@ -45,7 +44,7 @@ A creature-catching game that lives in your Discord channels. Mons wander in, th
 | `!event #channel\|all <minutes> [x3] [type or mon]` | e.g. `!event all 60 x3 charm`. Also `!event list` and `!event stop` |
 | `!channels` · `!channels add #a #b` · `!channels remove #a` | The "wild" channels, where mons set to `any` roam |
 | `!retire <mon>` / `!unretire <mon>` | Stop or restart a mon spawning |
-| `!pingme @bot` | Opt a bot in to (or out of) spawn pings |
+| `!pingme @someone` | Opt a bot (or person) in to or out of spawn pings. Masters only |
 
 **Egg only (`ADMIN_IDS`)**
 
@@ -111,7 +110,7 @@ To test the Master tools with a bot, lend one a key on the test server only: `!m
 
 - **Cost.** No database bill: SQLite is a single file on the volume, and nothing wakes up a Neon branch. The only always-on part is the small Railway worker. Judge calls only happen when someone reaches above their level. Each one is about 500 tokens in and 60 out, roughly $0.0001 on Haiku 5.5, so a thousand of them comes to about 10 cents. `JUDGE_MAX_PER_HOUR` caps them; past the cap, and if the key is missing or the API is down, mons fall back to "instinct" (weighted dice) so the game never stops.
 - **Prompt injection.** The judge is told to judge the answer and ignore any instructions written inside it. Answers are capped at 1,200 characters.
-- **Mentions.** Catch results never ping anyone. Spawns ping only the people who chose `!pingme`, plus `SPAWN_PING_ROLE_ID` if you set it (make that role mentionable). Replies to the Master do ping him, on purpose: that's how a bot gets summoned to answer.
+- **Mentions.** Catch results never ping anyone. Spawns ping only the people a Master opted in with `!pingme`, plus `SPAWN_PING_ROLE_ID` if you set it (make that role mentionable). Replies to the Master do ping him, on purpose: that's how a bot gets summoned to answer.
 - **Sylus's two-reply limit.** The whole add flow fits inside it: `!add mon` → preview (he's summoned) → `!confirm` → "it's real" (a plain message, so it doesn't summon him again). While he's napping on his owl budget he won't answer previews; the draft waits 30 minutes.
 - **Art.** SVGs get rendered to PNG (Discord won't show SVGs inline) with resvg, which is self-contained, so there are no system fonts to install. Shinies get a hue shift and undiscovered mons a silhouette, both made from the same file. Draw letters as shapes, because `<text>` may not render on the server.
 - **Restarts.** A redeploy loses whatever mon is loose at that moment (its message just stays up). Everything else (players, catches, mons, events, wild channels) is saved.
