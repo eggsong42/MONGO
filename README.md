@@ -125,3 +125,5 @@ To test the Master tools with a bot, lend one a key on the test server only: `!m
 | `starters.json` | The nine starter mons, art included. They're loaded into the database on the first run only, so editing this later does nothing; use `!edit` instead |
 | `MASTER_HANDBOOK.md` | For Sylus |
 | `requirements.txt`, `Procfile`, `.env.example` | Deployment bits |
+
+**Talking about commands:** anything inside backticks (like `` `!catch` ``) or a code block is treated as talk, not a command, so you can explain things freely. Commands *outside* backticks fire wherever they sit in a message. The one exception is a full `!add mon` form, which still works inside a code block.
