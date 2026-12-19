@@ -1142,34 +1142,40 @@ async def cmd_team(message, arg):
 async def cmd_dex(message, arg):
     mons = q("SELECT * FROM mons WHERE active=1 ORDER BY id")
     u = _target_user(message)
-    mine, shinies = set(), set()
-    for r in q("SELECT mon_name, MAX(shiny) AS sh FROM caught WHERE user_id=? GROUP BY mon_name", (u.id,)):
-        mine.add(r["mon_name"].lower())
-        if r["sh"]:
-            shinies.add(r["mon_name"].lower())
+    # normal and shiny catches are tracked separately: a shiny is its own dex entry
+    normal, shinies = set(), set()
+    for r in q("SELECT DISTINCT mon_name, shiny FROM caught WHERE user_id=?", (u.id,)):
+        (shinies if r["shiny"] else normal).add(r["mon_name"].lower())
     done, lines = set(), []
-    seen_n = 0
+    seen_n = shiny_n = 0
     for m in mons:
         if m["name"].lower() in done:
             continue
         line = chain_of(m)
-        parts = []
+        parts, sparts = [], []
         for x in line:
-            done.add(x["name"].lower())
-            if x["name"].lower() in mine:
-                parts.append(f"✅ **{x['name']}**{' ✨' if x['name'].lower() in shinies else ''}")
+            k = x["name"].lower()
+            done.add(k)
+            if k in normal:
+                parts.append(f"✅ **{x['name']}**")
                 seen_n += 1
-            elif is_seen(x["name"]):
+            elif k in shinies or is_seen(x["name"]):
                 parts.append(f"👁 {x['name']}")
                 seen_n += 1
             else:
                 parts.append("❔ ???")
+            if k in shinies:
+                sparts.append(f"✨ **{x['name']}**")
+                shiny_n += 1
         lines.append(f"{TYPE_EMOJI.get(line[0]['type'], '')} " + " → ".join(parts))
+        if sparts:
+            lines.append("    ↳ shiny: " + " · ".join(sparts))
     who = getattr(u, "display_name", None) or u.name
     title = "MON GO dex" if u.id == message.author.id else f"{who}'s MON GO dex"
-    e = discord.Embed(title=f"{title} · {seen_n}/{len(done)} discovered",
+    extra = f" · ✨ {shiny_n} shiny" if shiny_n else ""
+    e = discord.Embed(title=f"{title} · {seen_n}/{len(done)} discovered{extra}",
                       description="\n".join(lines)[:4000] or "Nothing roams yet.", color=0x9A8CC8)
-    e.set_footer(text="✅ caught · ✨ caught shiny · 👁 seen in the wild · ❔ undiscovered · !mon <name> for a closer look")
+    e.set_footer(text="✅ caught · ✨ caught shiny (its own line) · 👁 seen in the wild · ❔ undiscovered · !mon <name> for a closer look")
     await send_card(message, embed=e, allowed_mentions=NONE_MENTIONS)
 
 
@@ -1204,14 +1210,23 @@ async def cmd_mon(message, arg, master=False):
 
 
 async def cmd_evolve(message, arg):
+    # "!evolve Ember" evolves a normal one if you have it; "!evolve Ember shiny" evolves the shiny
+    want_shiny = False
+    m_sh = re.search(r"\s*(?:✨|\bshiny\b)\s*", arg or "", re.I)
+    if m_sh:
+        want_shiny = True
+        arg = (arg[:m_sh.start()] + " " + arg[m_sh.end():]).strip()
     mon = find_mon(arg)
     if not mon:
-        await message.channel.send("Evolve which mon? `!evolve <name>`", allowed_mentions=NONE_MENTIONS)
+        await message.channel.send("Evolve which mon? `!evolve <name>` (add `shiny` to evolve your shiny one)",
+                                   allowed_mentions=NONE_MENTIONS)
         return
-    row = q1("SELECT * FROM caught WHERE user_id=? AND mon_name=? ORDER BY shiny DESC, caught_at LIMIT 1",
+    order = "shiny DESC" if want_shiny else "shiny ASC"
+    row = q1(f"SELECT * FROM caught WHERE user_id=? AND mon_name=? ORDER BY {order}, caught_at LIMIT 1",
              (message.author.id, mon["name"]))
-    if not row:
-        await message.channel.send(f"You don't have a {mon['name']}.", allowed_mentions=NONE_MENTIONS)
+    if not row or (want_shiny and not row["shiny"]):
+        await message.channel.send(f"You don't have a {'shiny ' if want_shiny else ''}{mon['name']}.",
+                                   allowed_mentions=NONE_MENTIONS)
         return
     nxt = get_mon(mon["evolves_to"]) if mon["evolves_to"] else None
     if not nxt:
@@ -1340,7 +1355,7 @@ HELP = (
     "**Commands** — mons spawn in the channels; answer their challenge to catch them.\n"
     "`!catch <answer>` — catch the mon here (or just reply to it)\n"
     "`!team` — every mon you've caught (✨ = shiny) · `!stats` — your stats and EP · `!dex` — the whole dex\n"
-    "`!mon <name>` — a closer look · `!evolve <name>` — spend EP to evolve\n"
+    "`!mon <name>` — a closer look · `!evolve <name>` — spend EP to evolve (add `shiny` for your shiny one)\n"
     "`!top` — leaderboard · `!wild` — how strong the wild is\n"
     "If your stat in the mon's type is at least its level, it comes quietly. Otherwise it decides."
 )
@@ -2334,7 +2349,7 @@ def main():
         log.warning("saves: %s — not on a /data volume, so they'll reset on redeploy", DATA_DIR)
     if not MASTER_IDS:
         log.warning("MASTER_IDS isn't set — nobody holds the Mon Master key yet.")
-    log.info("BUILD mongo-5 (backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", JUDGE_MODEL)
+    log.info("BUILD mongo-6 (shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", JUDGE_MODEL)
     client.run(TOKEN, log_handler=None)
 
 

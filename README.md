@@ -14,7 +14,7 @@ A creature-catching game that lives in your Discord channels. Mons wander in, th
 - If you're reaching **above your level**, the mon judges your answer in character with one small AI call. The bigger the gap, the better the answer has to be. Riddle mons also accept the right answer outright.
 - **First valid answer wins.** If nobody gets it within 10 minutes, it flees.
 - Catching earns **stat points** in the mon's type and **EP** (evolution points). Reaching above your level earns a bonus, and so does a ✨ shiny (1 in 100).
-- Spend EP with `!evolve <mon>`.
+- Spend EP with `!evolve <mon>` (add `shiny` to evolve your shiny one). Shinies get their own line in `!dex`.
 - **There's no sign-up.** Catching your first mon is how you join.
 
 ## Commands
@@ -28,7 +28,7 @@ A creature-catching game that lives in your Discord channels. Mons wander in, th
 | `!stats [@someone]` | Charm / Fight / Intellect, EP, catches |
 | `!dex` | Every mon line: ✅ caught · 👁 seen · ❔ undiscovered |
 | `!mon <name>` | A closer look. Undiscovered mons show as a silhouette |
-| `!evolve <name>` | Spend EP to evolve one of your mons |
+| `!evolve <name>` | Spend EP to evolve one of your mons (`!evolve <name> shiny` evolves your shiny one) |
 | `!top` | Leaderboard (bots get a 🤖) |
 | `!mongo` | Help |
 
