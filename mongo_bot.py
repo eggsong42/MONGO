@@ -1031,9 +1031,13 @@ async def handle_attempt(message, sp, answer):
     said = f"\n*“{line}”*" if line else ""
     extra = (f"\nThat was {'your' if ping else 'their'} first mon — welcome to MON GO! "
              "Type `!my mongo` for your menu.") if first else ""
-    evo = f"\nIt can evolve into something else for {mon['evolution_cost']} EP." if mon["evolves_to"] else ""
+    evo = ""
+    if mon["evolves_to"]:
+        cmd = f"!evolve {mon['name']}" + (" shiny" if sp.shiny else "")
+        evo = f"\nIt can evolve for {mon['evolution_cost']} EP: `{cmd}`"
+    menu = "\n📖 **Type `!my mongo` for your menu: stats, EP, your dex, evolving and every command.**"
     who = f"<@{author.id}> 🎉 You caught" if ping else f"🎉 **{name}** caught"
-    kwargs = {"content": f"{who} **{mon['name']}**{shiny}!{said}\n{gains}{extra}{evo}"[:1900],
+    kwargs = {"content": f"{who} **{mon['name']}**{shiny}!{said}\n{gains}{extra}{evo}{menu}"[:1900],
               "allowed_mentions": NONE_MENTIONS}
     f = art_file(mon, "shiny" if sp.shiny else None, filename="caught.png")
     if f:
@@ -1334,13 +1338,17 @@ def player_menu(message):
                      f"🔥 Fight {p['fight']} · 🔮 Intellect {p['intellect']}")
         lines.append(f"**{p['ep']} EP** to spend · {p['catches']} caught" + (f" · ✨ {sh} shiny" if sh else ""))
         ready, later = [], []
-        for r in q("SELECT DISTINCT mon_name FROM caught WHERE user_id=? ORDER BY mon_name", (u.id,)):
+        for r in q("SELECT DISTINCT mon_name, shiny FROM caught WHERE user_id=? ORDER BY mon_name, shiny", (u.id,)):
             m = get_mon(r["mon_name"])
             if m and m["evolves_to"]:
                 cost = max(0, m["evolution_cost"] or 0)
-                (ready if p["ep"] >= cost else later).append(f"{m['name']} ({cost} EP)")
+                cmd = f"!evolve {m['name']}" + (" shiny" if r["shiny"] else "")
+                if p["ep"] >= cost:
+                    ready.append(f"`{cmd}` ({cost} EP)")
+                else:
+                    later.append(f"{m['name']}{' ✨' if r['shiny'] else ''} ({cost} EP)")
         if ready:
-            lines.append("🌟 **Ready to evolve:** " + ", ".join(ready) + " · `!evolve <name>`")
+            lines.append("🌟 **Ready to evolve:** " + ", ".join(ready))
         if later:
             lines.append("Saving up for: " + ", ".join(later))
     here = active_spawns.get(getattr(message.channel, "id", None))
