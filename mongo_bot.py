@@ -792,7 +792,9 @@ async def do_spawn(channel, mon, shiny=None):
     content = f"{pings}\n{text}" if pings else text
     f = art_file(mon, "shiny" if shiny else None)
     try:
-        kwargs = {"content": content[:2000], "embed": spawn_embed(sp), "allowed_mentions": allowed}
+        # Words + a plain picture, no embed: every reader gets the same post, and bots that can see
+        # images get the art as an ordinary attachment (embedded art is easy for a bot to miss).
+        kwargs = {"content": content[:2000], "allowed_mentions": allowed}
         if f:
             kwargs["file"] = f
         msg = await channel.send(**kwargs)
@@ -823,8 +825,7 @@ async def expire_spawn(sp):
     try:
         msg = getattr(sp, "message", None)
         if msg is not None:
-            kw = {"content": spawn_text(sp, "fled"), "embed": spawn_embed(sp, "fled"),
-                  "allowed_mentions": NONE_MENTIONS}
+            kw = {"content": spawn_text(sp, "fled"), "embed": None, "allowed_mentions": NONE_MENTIONS}
             ghost = art_file(sp.mon, "silhouette")     # the art fades to a silhouette: clearly gone
             if ghost:
                 kw["attachments"] = [ghost]
@@ -1002,37 +1003,26 @@ async def handle_attempt(message, sp, answer):
     try:
         msg = getattr(sp, "message", None)
         if msg is not None:
-            await msg.edit(content=spawn_text(sp, "caught", by=name), embed=spawn_embed(sp, "caught", by=name),
-                           allowed_mentions=NONE_MENTIONS)
+            await msg.edit(content=spawn_text(sp, "caught", by=name), embed=None, allowed_mentions=NONE_MENTIONS)
     except Exception:
         pass
     shiny = " ✨" if sp.shiny else ""
-    e = discord.Embed(title=f"🎉 {name} caught {mon['name']}{shiny}!",
-                      description=f"*“{line}”*" if line else None,
-                      color=TYPE_COLOR.get(mon["type"], 0x888888))
+    ping = CATCH_PING == "all" or (CATCH_PING == "bots" and getattr(author, "bot", False))
     gains = f"+{s_gain} {mon['type'].title()} · +{ep_gain} EP"
     if reach:
         gains += " · caught above their level!"
-    e.add_field(name="Rewards", value=gains, inline=False)
-    if first:
-        e.add_field(name="Welcome!", value=f"{name} caught their first mon and joined MON GO. `!team` · `!stats` · `!dex`",
-                    inline=False)
+    said = f"\n*“{line}”*" if line else ""
+    extra = (f"\nThat was {'your' if ping else 'their'} first mon — welcome to MON GO! "
+             "Type `!my mongo` for your menu.") if first else ""
+    evo = f"\nIt can evolve into something else for {mon['evolution_cost']} EP." if mon["evolves_to"] else ""
+    who = f"<@{author.id}> 🎉 You caught" if ping else f"🎉 **{name}** caught"
+    kwargs = {"content": f"{who} **{mon['name']}**{shiny}!{said}\n{gains}{extra}{evo}"[:1900],
+              "allowed_mentions": NONE_MENTIONS}
     f = art_file(mon, "shiny" if sp.shiny else None, filename="caught.png")
     if f:
-        e.set_thumbnail(url="attachment://caught.png")
-    kwargs = {"embed": e, "allowed_mentions": NONE_MENTIONS}
-    if f:
         kwargs["file"] = f
-    ping = CATCH_PING == "all" or (CATCH_PING == "bots" and getattr(author, "bot", False))
     if ping:
-        # Bots read words, not embeds — so the news goes in the text, and the ping summons them.
-        said = f" It says: “{line}”" if line else ""
-        extra = " That was your first mon — welcome to MON GO!" if first else ""
-        evo = ""
-        if mon["evolves_to"]:
-            evo = f" It can evolve into something else for {mon['evolution_cost']} EP."
-        kwargs["content"] = (f"<@{author.id}> 🎉 You caught **{mon['name']}**{shiny}!{said} "
-                             f"(+{s_gain} {mon['type'].title()}, +{ep_gain} EP){extra}{evo}")[:1900]
+        # The ping summons a bot friend, so it gets its yay moment.
         kwargs["allowed_mentions"] = discord.AllowedMentions(everyone=False, roles=False,
                                                              users=[discord.Object(id=author.id)], replied_user=True)
     try:
@@ -1068,10 +1058,11 @@ def embed_text(e):
 
 
 async def send_card(message, **kwargs):
-    """Send a player's card. When a bot asked, the words go in the text as well as the embed."""
-    e = kwargs.get("embed")
-    if e is not None and not kwargs.get("content") and getattr(message.author, "bot", False):
-        kwargs["content"] = embed_text(e)[:2000]
+    """Send a player's card as plain words (plus any picture), so humans and bots see the same thing."""
+    e = kwargs.pop("embed", None)
+    if e is not None:
+        # Plain words for everyone: bots read each other's results too, and many can't see embeds at all.
+        kwargs["content"] = ((kwargs.get("content") or "") + "\n" + embed_text(e)).strip()[:2000]
     return await message.channel.send(**kwargs)
 
 
@@ -1662,7 +1653,7 @@ async def _send_preview(message, d, svg, warnings, title):
     text = "Here's the preview. **`!confirm`** to save it, **`!cancel`** to bin it, or send a corrected `!add mon`."
     if warnings:
         text += "\n⚠️ " + " ".join(warnings)
-    kwargs = {"content": text, "embed": e, "allowed_mentions": SUMMON_MENTIONS}
+    kwargs = {"content": (text + "\n\n" + embed_text(e))[:2000], "allowed_mentions": SUMMON_MENTIONS}
     if png:
         kwargs["file"] = discord.File(io.BytesIO(png), filename="mon.png")
     # A reply, so the Master hears back (it summons him).
@@ -1833,14 +1824,14 @@ async def cmd_list(message):
                      f"{RARITY_EMOJI.get(m['rarity'], '')} {m['rarity']} · stage {stage_of(m)} · {where}{evo}{off}")
     chunks, cur = [], ""
     for ln in lines:
-        if len(cur) + len(ln) + 1 > 3900:
+        if len(cur) + len(ln) + 1 > 1900:
             chunks.append(cur)
             cur = ""
         cur += ln + "\n"
     chunks.append(cur)
     for i, c in enumerate(chunks):
-        e = discord.Embed(title=f"Every mon ({len(rows)})" if i == 0 else None, description=c, color=0x9A8CC8)
-        await message.channel.send(embed=e, allowed_mentions=NONE_MENTIONS)
+        head = f"**Every mon ({len(rows)})**\n" if i == 0 else ""
+        await message.channel.send((head + c)[:2000], allowed_mentions=NONE_MENTIONS)
 
 
 async def cmd_spawn(message, rest):
@@ -2320,7 +2311,7 @@ def main():
         log.warning("saves: %s — not on a /data volume, so they'll reset on redeploy", DATA_DIR)
     if not MASTER_IDS:
         log.warning("MASTER_IDS isn't set — nobody holds the Mon Master key yet.")
-    log.info("BUILD mongo-4 (master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", JUDGE_MODEL)
+    log.info("BUILD mongo-5 (plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", JUDGE_MODEL)
     client.run(TOKEN, log_handler=None)
 
 
