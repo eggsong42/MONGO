@@ -42,7 +42,7 @@ A creature-catching game that lives in your Discord channels. Mons wander in, th
 | `!list` | Every mon, with its level, rarity, stage, channels and evolution |
 | `!spawn <mon> [#channel]` | Drop one in right now |
 | `!event #channel\|all <minutes> [x3] [type or mon]` | e.g. `!event all 60 x3 charm`. Also `!event list` and `!event stop` |
-| `!channels` · `!channels add #a #b` · `!channels remove #a` | The "wild" channels, where mons set to `any` roam |
+| `!channels` · `!channels add #a #b` · `!channels remove #a` | Where mons set to `any` roam: the wild channels plus every channel a mon has spawned in. `remove` keeps them out of one |
 | `!retire <mon>` / `!unretire <mon>` | Stop or restart a mon spawning |
 | `!pingme @someone` | Opt a bot (or person) in to or out of spawn pings. Masters only |
 
