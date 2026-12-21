@@ -71,7 +71,7 @@ MON GO replies with a preview. Answer **`!confirm`** to make it real, **`!cancel
 | `!event #channel <minutes> x3 [type or mon]` | Spawn frenzy, e.g. `!event #general 30 x3 fight` or `!event all 60 x2 Orchidiva`. Also `!event list` and `!event stop` |
 | `!channels add #a #b` / `!channels remove #a` | Where the `any` mons roam |
 | `!retire <mon>` / `!unretire <mon>` | Take a mon out of the wild without deleting it |
-| `!mongo spawns 30-90` · `!mongo window 10` | How often mons appear on *this* server (minutes between spawns, per channel), and how long each stays catchable. `default` undoes it. Other servers keep their own |
+| `!mongo spawns 30-90` · `!mongo window 10` | How often mons appear on *this* server (minutes between spawns, across the whole server), and how long each stays catchable. `default` undoes it. Other servers keep their own |
 | `!pingme @bot` | Opt a bot friend in to spawn pings, so they get a fair shot |
 
 ## The starters (Egg & Claude made these for you)
@@ -90,7 +90,7 @@ Stage 1s are common, stage 2s rare, stage 3s legendary. You can `!edit` any of t
 2. If the player's stat is at least the mon's level, it's caught.
 3. If they're reaching higher, the mon decides in character. The first winning answer takes it.
 4. A catch is worth `1 + level/4` stat points and `1 + level/5` EP, with a bonus for reaching above your level and another for a shiny.
-5. Nobody wins in 10 minutes → it flees, with its `flee` line.
+5. Nobody wins in 30 minutes → it flees, with its `flee` line.
 
 So low-level mons are friendly and frequent, and high-level ones are what people brag about. A legendary at level 45 with a really good question will get talked about for weeks.
 

@@ -64,10 +64,13 @@ DATA_DIR = os.getenv("DATA_DIR") or ("/data" if os.path.isdir("/data") else _HER
 ALLOWED_GUILD_IDS = _env_ids("ALLOWED_GUILD_IDS")   # optional: only play in these servers
 STARTERS_PATH = os.getenv("STARTERS_PATH") or os.path.join(_HERE, "starters.json")
 
-SPAWN_MIN_MINUTES = _env_float("SPAWN_MIN_MINUTES", 60)
-SPAWN_MAX_MINUTES = max(SPAWN_MIN_MINUTES, _env_float("SPAWN_MAX_MINUTES", 180))
-CATCH_WINDOW_MINUTES = _env_float("CATCH_WINDOW_MINUTES", 10)
+SPAWN_MIN_MINUTES = _env_float("SPAWN_MIN_MINUTES", 30)   # per SERVER, not per channel
+SPAWN_MAX_MINUTES = max(SPAWN_MIN_MINUTES, _env_float("SPAWN_MAX_MINUTES", 90))
+CATCH_WINDOW_MINUTES = _env_float("CATCH_WINDOW_MINUTES", 30)
 ACTIVE_WINDOW_MINUTES = _env_float("ACTIVE_WINDOW_MINUTES", 120)   # 0 = spawn even in silent channels
+# No back-to-back spawns: if MON GO itself posted in the last N messages of a channel, the next
+# spawn there waits until N other messages have gone by. 0 turns this off.
+SPAWN_GAP_MESSAGES = max(0, int(_env_float("SPAWN_GAP_MESSAGES", 30)))
 SHINY_ODDS = int(_env_float("SHINY_ODDS", 100))                    # 1 in N; 0 = no shinies
 RENDER_SIZE = int(_env_float("RENDER_SIZE", 420))
 TICK_SECONDS = _env_float("TICK_SECONDS", 20)
@@ -593,8 +596,29 @@ class Spawn:
 
 
 active_spawns = {}      # channel_id -> Spawn
-next_spawn_at = {}      # channel_id -> unix time
+next_spawn_at = {}      # server id -> unix time of that server's next spawn (one timer per server)
 last_activity = {}      # channel_id -> unix time of the last message from anyone else
+since_mongo = {}        # channel_id -> messages from others since MON GO last posted there
+
+
+async def mongo_posted_recently(channel):
+    """True if MON GO is among the channel's last SPAWN_GAP_MESSAGES messages."""
+    if not SPAWN_GAP_MESSAGES:
+        return False
+    cid = channel.id
+    if cid not in since_mongo:                 # after a restart: look once, then keep count live
+        n = SPAWN_GAP_MESSAGES
+        try:
+            i = 0
+            async for m in channel.history(limit=SPAWN_GAP_MESSAGES):
+                if client.user is not None and m.author.id == client.user.id:
+                    n = i
+                    break
+                i += 1
+        except Exception:
+            pass
+        since_mongo[cid] = n
+    return since_mongo[cid] < SPAWN_GAP_MESSAGES
 
 
 def wild_channels():
@@ -713,10 +737,31 @@ def catch_window():
         return CATCH_WINDOW_MINUTES
 
 
-def schedule_next(channel_id, soon=False):
+def schedule_server(gid, soon=False):
+    """Set the server's single spawn timer. The spawn range is for the whole server, not per channel."""
     lo, hi = (1, 5) if soon else spawn_range()
-    minutes = random.uniform(lo, hi) / (1.0 if soon else event_mult(channel_id))
-    next_spawn_at[channel_id] = time.time() + minutes * 60
+    mult = 1.0
+    if not soon:
+        for cid in spawn_channel_ids():
+            mult = max(mult, event_mult(cid))
+    next_spawn_at[gid] = time.time() + random.uniform(lo, hi) / mult * 60
+
+
+def schedule_next(channel_id, soon=False):
+    """Old per-channel hook. Catches and fleeing no longer reset anything (the server timer runs
+    on its own); an event starting brings the server's next spawn forward."""
+    if soon:
+        ch = _channel(channel_id)
+        gid = _guild_of(ch) if ch is not None else None
+        if gid is not None:
+            schedule_server(gid, soon=True)
+
+
+def last_spawn_time(channel_id):
+    try:
+        return float(setting(f"last_spawn_{channel_id}", "0") or 0)
+    except Exception:
+        return 0.0
 
 
 def _channel(channel_id):
@@ -789,6 +834,10 @@ async def do_spawn(channel, mon, shiny=None):
     if shiny is None:
         shiny = bool(SHINY_ODDS) and random.randint(1, SHINY_ODDS) == 1
     sp = Spawn(channel.id, mon, shiny, getattr(getattr(channel, "guild", None), "id", None))
+    try:
+        set_setting(f"last_spawn_{channel.id}", f"{time.time():.0f}")
+    except Exception:
+        pass
     active_spawns[channel.id] = sp
     pings, allowed = spawn_ping_content(channel)
     text = spawn_text(sp)
@@ -889,24 +938,35 @@ async def tick():
     for gid in _guild_ids():
         use_guild(gid)
         ex("DELETE FROM events WHERE ends_at < ?", (now - 3600,))
+        if gid not in next_spawn_at:
+            schedule_server(gid)
+            continue
+        if now < next_spawn_at[gid]:
+            continue
+        # The server is due one spawn. Pick the channel that's gone longest without one,
+        # among those with people around and no MON GO post in their recent messages.
+        cands = []
         for cid in spawn_channel_ids():
             channel = _channel(cid)
             if channel is None or _guild_of(channel) != gid:
                 continue                       # not a channel on this server
             if cid in active_spawns:
                 continue
-            if cid not in next_spawn_at:
-                schedule_next(cid)
-                continue
-            if now < next_spawn_at[cid]:
-                continue
             if window and now - last_activity.get(cid, 0) > window:
                 continue                       # nobody's around; wait for someone to talk
+            if await mongo_posted_recently(channel):
+                continue                       # MON GO spoke here lately; let the chat breathe first
+            cands.append((event_mult(cid), last_spawn_time(cid), random.random(), cid, channel))
+        if not cands:
+            continue                           # still due; try again next tick
+        top = max(c[0] for c in cands)         # an event channel goes first
+        cands = sorted(c for c in cands if c[0] == top)
+        for _, _, _, cid, channel in cands:
             mon = pick_mon(cid)
-            if mon is None:
-                schedule_next(cid)
-                continue
-            await do_spawn(channel, mon)
+            if mon is not None:
+                await do_spawn(channel, mon)
+                break
+        schedule_server(gid)
 
 
 async def spawn_loop():
@@ -1422,7 +1482,7 @@ GO_MENU = (
     "**`!retire <mon>`** / **`!unretire <mon>`** — stop or restart it spawning\n"
     "**`!wild`** — how strong the wild is (it starts gentle and grows with the trainers) · "
     "`!wild set 20` pins it · `!wild auto` lets it grow\n"
-    "**`!mongo spawns 30-90`** — how often mons appear on *this* server (minutes between spawns, per channel) · "
+    "**`!mongo spawns 30-90`** — how often mons appear on *this* server (minutes between spawns, across the whole server) · "
     "**`!mongo window 10`** — how long each one stays catchable · `default` undoes either"
 )
 
@@ -2105,16 +2165,15 @@ async def cmd_speed(message, rest):
                     return
                 set_setting("spawn_range", f"{lo:g}-{hi:g}")
             # restart this server's timers so the new speed applies now, not after the old timer runs out
-            for ch in getattr(guild, "text_channels", []) or []:
-                if ch.id in next_spawn_at:
-                    schedule_next(ch.id)
+            if getattr(guild, "id", None) in next_spawn_at:
+                schedule_server(guild.id)
     lo, hi = spawn_range()
     w = catch_window()
     custom = " (this server's own setting)" if setting("spawn_range", "") else " (the default)"
     customw = " (this server's own setting)" if setting("catch_window", "") else " (the default)"
     await message.channel.send(
-        f"⏱️ **On this server**, each spawn channel gets a mon every **{_fmt_min(lo)}–{_fmt_min(hi)}**{custom}, "
-        f"if someone's been chatting there. Each mon stays catchable for **{_fmt_min(w)}**{customw}.\n"
+        f"⏱️ **On this server**, a mon spawns every **{_fmt_min(lo)}–{_fmt_min(hi)}**{custom}, in whichever spawn channel "
+        f"has waited longest (with people chatting, and no MON GO post in its last {SPAWN_GAP_MESSAGES} messages). Each mon stays catchable for **{_fmt_min(w)}**{customw}.\n"
         "-# Masters: `!mongo spawns 30-90` · `!mongo window 10` · `default` to undo. Other servers aren't affected.",
         allowed_mentions=NONE_MENTIONS)
 
@@ -2153,9 +2212,7 @@ async def cmd_reset(message, rest):
         if sp.guild_id == gid:
             sp.done = True
             active_spawns.pop(cid, None)
-    for cid in list(next_spawn_at):
-        if _guild_of(_channel(cid)) == gid:
-            next_spawn_at.pop(cid, None)
+    next_spawn_at.pop(gid, None)
     for k in [k for k in pending_adds if k[0] == gid]:
         pending_adds.pop(k, None)
     _close_guild_db(gid)
@@ -2327,7 +2384,10 @@ def find_mid_command(message):
 @client.event
 async def on_message(message):
     if client.user is not None and message.author.id == client.user.id:
+        since_mongo[getattr(message.channel, "id", None)] = 0
         return
+    if getattr(message.channel, "id", None) in since_mongo:
+        since_mongo[message.channel.id] += 1
     guild_id = _guild_of(message.channel) or getattr(getattr(message, "guild", None), "id", None)
     if guild_id is None or not guild_allowed(guild_id):
         return                                    # DMs and other servers: not part of any game
@@ -2370,7 +2430,7 @@ def main():
         log.warning("saves: %s — not on a /data volume, so they'll reset on redeploy", DATA_DIR)
     if not MASTER_IDS:
         log.warning("MASTER_IDS isn't set — nobody holds the Mon Master key yet.")
-    log.info("BUILD mongo-6 (catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
+    log.info("BUILD mongo-7 (one spawn timer per server, longest-waiting channel first · 30-min catch window · no spawn within %d msgs of MON GO · catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", SPAWN_GAP_MESSAGES, int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
     client.run(TOKEN, log_handler=None)
 
 
