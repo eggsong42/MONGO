@@ -633,8 +633,28 @@ def mon_channel_ids(mon):
     return {int(x) for x in mon["channels"].split() if x.isdigit()}
 
 
-def spawn_channel_ids():
+def roam_channels():
+    """Where "any" mons roam: the wild channels plus every channel a mon has ever spawned in
+    on this server (from past spawns and catches)."""
     ids = set(wild_channels())
+    for r in q("SELECT key FROM settings WHERE key LIKE 'last_spawn_%'"):
+        tail = r["key"][len("last_spawn_"):]
+        if tail.isdigit():
+            ids.add(int(tail))
+    for r in q("SELECT DISTINCT channel_id FROM caught WHERE channel_id IS NOT NULL"):
+        ids.add(int(r["channel_id"]))
+    for r in q("SELECT channel_id FROM live_spawns"):
+        ids.add(int(r["channel_id"]))
+    return ids - no_roam_channels()
+
+
+def no_roam_channels():
+    """Channels the Master took out with !channels remove: "any" mons stay out of them."""
+    return {int(x) for x in setting("no_roam", "").split() if x.isdigit()}
+
+
+def spawn_channel_ids():
+    ids = set(roam_channels())
     for m in q("SELECT channels FROM mons WHERE active=1"):
         chans = mon_channel_ids(m)
         if chans:
@@ -656,7 +676,7 @@ def event_mult(channel_id):
 
 
 def eligible_mons(channel_id, flt=""):
-    wild = channel_id in wild_channels()
+    wild = channel_id in roam_channels()
     out = []
     for m in q("SELECT * FROM mons WHERE active=1"):
         chans = mon_channel_ids(m)
@@ -2047,12 +2067,17 @@ async def cmd_channels(message, rest):
             return
         wild = (wild | set(ids)) if verb == "add" else (wild - set(ids))
         set_setting("wild_channels", " ".join(str(x) for x in sorted(wild)))
+        nr = no_roam_channels()
+        nr = (nr - set(ids)) if verb == "add" else (nr | set(ids))
+        set_setting("no_roam", " ".join(str(x) for x in sorted(nr)))
     elif rest:
         await message.channel.send(usage, allowed_mentions=NONE_MENTIONS)
         return
-    allw = {c for c in wild_channels() if _guild_of(_channel(c)) == here}
+    allw = {c for c in roam_channels() if _channel(c) is not None and _guild_of(_channel(c)) == here}
     listed = " ".join(f"<#{c}>" for c in sorted(allw)) or "none yet — add some with `!channels add #channel`"
-    await message.channel.send(f"🌲 Wild channels (where `any` mons roam): {listed}{note}", allowed_mentions=NONE_MENTIONS)
+    await message.channel.send(f"🌲 Where `any` mons roam: {listed}{note}\n"
+                               "-# That's the wild channels plus every channel a mon has spawned in. "
+                               "`!channels remove #a` keeps them out of one.", allowed_mentions=NONE_MENTIONS)
 
 
 async def cmd_retire(message, rest, active):
@@ -2430,7 +2455,7 @@ def main():
         log.warning("saves: %s — not on a /data volume, so they'll reset on redeploy", DATA_DIR)
     if not MASTER_IDS:
         log.warning("MASTER_IDS isn't set — nobody holds the Mon Master key yet.")
-    log.info("BUILD mongo-7 (one spawn timer per server, longest-waiting channel first · 30-min catch window · no spawn within %d msgs of MON GO · catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", SPAWN_GAP_MESSAGES, int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
+    log.info("BUILD mongo-8 ('any' mons roam every channel a mon has spawned in · one spawn timer per server, longest-waiting channel first · 30-min catch window · no spawn within %d msgs of MON GO · catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", SPAWN_GAP_MESSAGES, int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
     client.run(TOKEN, log_handler=None)
 
 
