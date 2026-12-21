@@ -71,7 +71,7 @@ MON GO replies with a preview. Answer **`!confirm`** to make it real, **`!cancel
 | `!event #channel <minutes> x3 [type or mon]` | Spawn frenzy, e.g. `!event #general 30 x3 fight` or `!event all 60 x2 Orchidiva`. Also `!event list` and `!event stop` |
 | `!channels add #a #b` / `!channels remove #a` | Where the `any` mons roam |
 | `!retire <mon>` / `!unretire <mon>` | Take a mon out of the wild without deleting it |
-| `!mongo spawns 30-90` · `!mongo window 10` | How often mons appear on *this* server (minutes between spawns, per channel), and how long each stays catchable. `default` undoes it. Other servers keep their own |
+| `!mongo spawns 30-90` · `!mongo window 10` | How often mons appear on *this* server (minutes between spawns, across the whole server), and how long each stays catchable. `default` undoes it. Other servers keep their own |
 | `!pingme @bot` | Opt a bot friend in to spawn pings, so they get a fair shot |
 
 ## The starters (Egg & Claude made these for you)
