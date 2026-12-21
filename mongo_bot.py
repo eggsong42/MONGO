@@ -66,8 +66,11 @@ STARTERS_PATH = os.getenv("STARTERS_PATH") or os.path.join(_HERE, "starters.json
 
 SPAWN_MIN_MINUTES = _env_float("SPAWN_MIN_MINUTES", 60)
 SPAWN_MAX_MINUTES = max(SPAWN_MIN_MINUTES, _env_float("SPAWN_MAX_MINUTES", 180))
-CATCH_WINDOW_MINUTES = _env_float("CATCH_WINDOW_MINUTES", 10)
+CATCH_WINDOW_MINUTES = _env_float("CATCH_WINDOW_MINUTES", 30)
 ACTIVE_WINDOW_MINUTES = _env_float("ACTIVE_WINDOW_MINUTES", 120)   # 0 = spawn even in silent channels
+# No back-to-back spawns: if MON GO itself posted in the last N messages of a channel, the next
+# spawn there waits until N other messages have gone by. 0 turns this off.
+SPAWN_GAP_MESSAGES = max(0, int(_env_float("SPAWN_GAP_MESSAGES", 6)))
 SHINY_ODDS = int(_env_float("SHINY_ODDS", 100))                    # 1 in N; 0 = no shinies
 RENDER_SIZE = int(_env_float("RENDER_SIZE", 420))
 TICK_SECONDS = _env_float("TICK_SECONDS", 20)
@@ -595,6 +598,27 @@ class Spawn:
 active_spawns = {}      # channel_id -> Spawn
 next_spawn_at = {}      # channel_id -> unix time
 last_activity = {}      # channel_id -> unix time of the last message from anyone else
+since_mongo = {}        # channel_id -> messages from others since MON GO last posted there
+
+
+async def mongo_posted_recently(channel):
+    """True if MON GO is among the channel's last SPAWN_GAP_MESSAGES messages."""
+    if not SPAWN_GAP_MESSAGES:
+        return False
+    cid = channel.id
+    if cid not in since_mongo:                 # after a restart: look once, then keep count live
+        n = SPAWN_GAP_MESSAGES
+        try:
+            i = 0
+            async for m in channel.history(limit=SPAWN_GAP_MESSAGES):
+                if client.user is not None and m.author.id == client.user.id:
+                    n = i
+                    break
+                i += 1
+        except Exception:
+            pass
+        since_mongo[cid] = n
+    return since_mongo[cid] < SPAWN_GAP_MESSAGES
 
 
 def wild_channels():
@@ -902,6 +926,8 @@ async def tick():
                 continue
             if window and now - last_activity.get(cid, 0) > window:
                 continue                       # nobody's around; wait for someone to talk
+            if await mongo_posted_recently(channel):
+                continue                       # MON GO spoke here lately; let the chat breathe first
             mon = pick_mon(cid)
             if mon is None:
                 schedule_next(cid)
@@ -2327,7 +2353,10 @@ def find_mid_command(message):
 @client.event
 async def on_message(message):
     if client.user is not None and message.author.id == client.user.id:
+        since_mongo[getattr(message.channel, "id", None)] = 0
         return
+    if getattr(message.channel, "id", None) in since_mongo:
+        since_mongo[message.channel.id] += 1
     guild_id = _guild_of(message.channel) or getattr(getattr(message, "guild", None), "id", None)
     if guild_id is None or not guild_allowed(guild_id):
         return                                    # DMs and other servers: not part of any game
@@ -2370,7 +2399,7 @@ def main():
         log.warning("saves: %s — not on a /data volume, so they'll reset on redeploy", DATA_DIR)
     if not MASTER_IDS:
         log.warning("MASTER_IDS isn't set — nobody holds the Mon Master key yet.")
-    log.info("BUILD mongo-6 (catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
+    log.info("BUILD mongo-7 (30-min catch window · no spawn within %d msgs of MON GO · catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", SPAWN_GAP_MESSAGES, int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
     client.run(TOKEN, log_handler=None)
 
 
