@@ -119,10 +119,10 @@ HEADROOM = int(_env_float("HEADROOM", 3))
 STRETCH = int(_env_float("STRETCH", 3))
 STRETCH_WEIGHT = _env_float("STRETCH_WEIGHT", 0.2)
 ACTIVE_DAYS = _env_float("ACTIVE_DAYS", 14)
-STAGE_WEIGHT = {1: 1.0, 2: _env_float("STAGE2_WEIGHT", 0.33), 3: _env_float("STAGE3_WEIGHT", 0.1)}
+STAGE_WEIGHT = {1: 1.0, 2: _env_float("STAGE2_WEIGHT", 0.33), 3: _env_float("STAGE3_WEIGHT", 0.1), 4: _env_float("STAGE4_WEIGHT", 0.05)}
 RARITY_EMOJI = {"common": "⚪", "uncommon": "🟢", "rare": "🔷", "legendary": "🌟"}
 MAX_LEVEL = 50
-MAX_STAGES = 3
+MAX_STAGES = int(_env_float("MAX_STAGES", 4))   # egg → larva → pupa → adult
 SVG_MAX_BYTES = 2_000_000
 NONE_MENTIONS = discord.AllowedMentions.none()
 # Replies to the Master ping him on purpose: that is what summons a bot to answer.
@@ -711,7 +711,7 @@ def wild_state():
 
 def spawn_weight(m, w):
     """0 means it can't spawn right now."""
-    base = RARITY_WEIGHT.get(m["rarity"], 10) * STAGE_WEIGHT.get(min(stage_of(m), 3), 0.1)
+    base = RARITY_WEIGHT.get(m["rarity"], 10) * STAGE_WEIGHT.get(min(stage_of(m), 4), 0.05)
     if m["level"] <= w["cap"]:
         return base
     if w["stretch"] and m["level"] <= w["cap"] + STRETCH:
@@ -1848,7 +1848,7 @@ def save_new_mon(d, svg, creator):
         d["evolves_from"], d["flee_line"], d["caught_line"], svg, creator, time.time(), d.get("look", "")))
     if d["evolves_from"]:
         parent = get_mon(d["evolves_from"])
-        cost = d["evolve_cost"] if d.get("evolve_cost") is not None else (7 if stage_of(parent) == 1 else 20)
+        cost = d["evolve_cost"] if d.get("evolve_cost") is not None else {1: 7, 2: 20}.get(stage_of(parent), 40)
         ex("UPDATE mons SET evolves_to=?, evolution_cost=? WHERE id=?", (d["name"], cost, parent["id"]))
 
 
@@ -1924,7 +1924,7 @@ async def cmd_edit(message, rest):
             ex("UPDATE mons SET evolves_to='', evolution_cost=0 WHERE name=? AND evolves_to=?", (mon["evolves_from"], d["name"]))
         if d["evolves_from"]:
             parent = get_mon(d["evolves_from"])
-            cost = d["evolve_cost"] if d.get("evolve_cost") is not None else (7 if stage_of(parent) == 1 else 20)
+            cost = d["evolve_cost"] if d.get("evolve_cost") is not None else {1: 7, 2: 20}.get(stage_of(parent), 40)
             ex("UPDATE mons SET evolves_to=?, evolution_cost=? WHERE id=?", (d["name"], cost, parent["id"]))
         ex("UPDATE mons SET evolves_from=? WHERE id=?", (d["evolves_from"], mon["id"]))
     elif d.get("evolve_cost") is not None:
@@ -2455,7 +2455,7 @@ def main():
         log.warning("saves: %s — not on a /data volume, so they'll reset on redeploy", DATA_DIR)
     if not MASTER_IDS:
         log.warning("MASTER_IDS isn't set — nobody holds the Mon Master key yet.")
-    log.info("BUILD mongo-8 ('any' mons roam every channel a mon has spawned in · one spawn timer per server, longest-waiting channel first · 30-min catch window · no spawn within %d msgs of MON GO · catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", SPAWN_GAP_MESSAGES, int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
+    log.info("BUILD mongo-9 (4-stage lines · 'any' mons roam every channel a mon has spawned in · one spawn timer per server, longest-waiting channel first · 30-min catch window · no spawn within %d msgs of MON GO · catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", SPAWN_GAP_MESSAGES, int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
     client.run(TOKEN, log_handler=None)
 
 
