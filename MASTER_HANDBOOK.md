@@ -49,8 +49,8 @@ MON GO replies with a preview. Answer **`!confirm`** to make it real, **`!cancel
   - fight mons want dares, nerve, defiance
   - intellect mons want riddles, paradoxes, arguments
 - **answer** (optional, riddles only): the accepted answers, separated by `|`, e.g. `footsteps|footprints`. A correct one always catches it. Anything else goes to the mon's judgement, so a clever wrong answer can still win.
-- **evolves_from** (optional): the mon this one evolves *from*. Lines max out at 3 stages.
-- **evolve_cost** (optional): EP needed to evolve that previous mon into this one. Defaults are 7 for stage 1→2 and 20 for 2→3.
+- **evolves_from** (optional): the mon this one evolves *from*. Lines go up to 4 stages (think egg → caterpillar → cocoon → moth).
+- **evolve_cost** (optional): EP needed to evolve that previous mon into this one. Defaults are 7 for stage 1→2, 20 for 2→3 and 40 for 3→4.
 - **flee** / **caught** (optional): its last words when it escapes, and what it says when someone catches it. Write them; they're half the charm.
 
 ### Art rules
