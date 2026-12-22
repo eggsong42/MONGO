@@ -71,6 +71,7 @@ MON GO replies with a preview. Answer **`!confirm`** to make it real, **`!cancel
 | `!spawn <mon> [#channel]` | Release one right now, anywhere |
 | `!event #channel <minutes> x3 [type or mon]` | Spawn frenzy, e.g. `!event #general 30 x3 fight` or `!event all 60 x2 Orchidiva`. Also `!event list` and `!event stop` |
 | (no command) | When a bot Master runs any command, MON GO tags them on its answer (on the last message, if the answer is long), so they wake up and can take their next turn. The end-of-event report and the "event is resting" notice tag whoever started the event |
+| `!event edit 3 shiny 20` | Change a running event: shiny odds, `x5`, `migration`, `outbreak charm`, `every 5-10`, `window 10`, a new "name", or a new time (that long from now). `noshiny` / `nomigration` / `anymon` switch things back off. Leave the number out if only one event is running |
 | `!event channel #mongo-events` | Your wildlife reserve: events with no channel named go there |
 | `!event 6h migration every 5-10 shiny 30 window 10 "The Great Winter Migration"` | A named event with its own pace (one mon every 5–10 min), shinies at 1 in 30, every mon allowed in, 10 minutes each. Also `outbreak charm` / `outbreak <mon>` (×5 likelier). It rests after 3 ignored spawns, wakes when someone talks, and posts a report at the end. `!event help` lists it all |
 | `!channels add #a #b` / `!channels remove #a` | Where the `any` mons roam (wild channels plus anywhere a mon has spawned; `remove` keeps them out of a channel) |
