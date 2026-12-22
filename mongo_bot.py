@@ -1647,6 +1647,8 @@ def wild_report(channel_id, guild):
         lines.append("• Roaming: ✅ a wild channel, so roaming (\"any\") mons can appear.")
     elif channel_id in roam:
         lines.append("• Roaming: ✅ mons have spawned or been caught here before, so roaming mons can appear.")
+    elif any(e["channel_id"] == channel_id for e in active_events(channel_id)):
+        lines.append("• Roaming: 🎪 not usually, but the event running here brings its mons in.")
     else:
         lines.append("• Roaming: ❌ not a roaming channel yet (`!channels add` to make it one). Only mons that live here can appear.")
     seen = last_activity.get(channel_id)
@@ -1713,6 +1715,22 @@ def wild_report(channel_id, guild):
             cant.setdefault(f"level too high for the wild right now", []).append(f"{m['name']} (Lv {m['level']})")
             continue
         can.append((m, x, chans is not None))
+    if flt:
+        f = flt.lower()
+        narrowed = [t for t in can if t[0]["type"] == f]
+        if flt not in TYPES:
+            named = q1("SELECT * FROM mons WHERE active=1 AND name=? COLLATE NOCASE", (flt,))
+            if named is not None and (migrate or mon_channel_ids(named) is None or channel_id in (mon_channel_ids(named) or ())):
+                narrowed = [(named, 1.0, channel_id in (mon_channel_ids(named) or ()))]   # always that one, any level
+                for why in list(cant):
+                    cant[why] = [x for x in cant[why] if not x.startswith(named["name"])]
+                    if not cant[why]:
+                        del cant[why]
+        if narrowed:
+            for m, _, _ in can:
+                if all(m["name"] != n["name"] for n, _, _ in narrowed):
+                    cant.setdefault(f"not part of the event (only {flt})", []).append(m["name"])
+            can = narrowed
     total = sum(x for _, x, _ in can) or 1
     lines.append("")
     if can:
