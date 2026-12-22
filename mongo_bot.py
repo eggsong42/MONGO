@@ -125,6 +125,7 @@ ACTIVE_DAYS = _env_float("ACTIVE_DAYS", 14)
 STAGE_WEIGHT = {1: 1.0, 2: _env_float("STAGE2_WEIGHT", 0.33), 3: _env_float("STAGE3_WEIGHT", 0.1), 4: _env_float("STAGE4_WEIGHT", 0.05)}
 RARITY_EMOJI = {"common": "⚪", "uncommon": "🟢", "rare": "🔷", "legendary": "🌟", "mythic": "🌌"}
 MAX_LEVEL = 50
+EVENT_PACE = (_env_float("EVENT_PACE_MIN", 10), _env_float("EVENT_PACE_MAX", 20))  # events-channel default
 OUTBREAK_WEIGHT = _env_float("OUTBREAK_WEIGHT", 5)  # an outbreak's type/mon counts ×5
 EVENT_IGNORE_PAUSE = int(_env_float("EVENT_IGNORE_PAUSE", 3))   # an event rests after this many ignored spawns
 HOME_WEIGHT = _env_float("HOME_WEIGHT", 3)       # a channel's own mons count ×3 there, so roamers don't drown them out
@@ -820,6 +821,21 @@ def events_channel():
     return int(v) if v.isdigit() else None
 
 
+def filter_parts(flt):
+    """An event's "only" list, e.g. "Hummiphin, Pipkin" or "charm": lowercased types and mon names."""
+    return [x.strip().lower() for x in (flt or "").split(",") if x.strip()]
+
+
+def filter_matches(m, flt):
+    parts = filter_parts(flt)
+    return m["type"] in parts or m["name"].lower() in parts
+
+
+def filter_names_only(flt):
+    parts = filter_parts(flt)
+    return bool(parts) and not any(p in TYPES for p in parts)
+
+
 def eligible_mons(channel_id, flt="", migrate=False):
     wild = migrate or channel_id in roam_channels()
     out = []
@@ -828,8 +844,7 @@ def eligible_mons(channel_id, flt="", migrate=False):
         if migrate or (chans is None and wild) or (chans and channel_id in chans):
             out.append(m)
     if flt:
-        f = flt.lower()
-        narrowed = [m for m in out if m["type"] == f or m["name"].lower() == f]
+        narrowed = [m for m in out if filter_matches(m, flt)]
         if narrowed:
             return narrowed
     return out
@@ -881,8 +896,8 @@ def pick_mon(channel_id):
     pool = eligible_mons(channel_id, flt, migrate)
     if not pool:
         return None
-    if flt and flt not in TYPES and any(m["name"].lower() == flt.lower() for m in pool):
-        return random.choice(pool)        # the Master asked for this mon by name: no level cap
+    if flt and filter_names_only(flt) and all(filter_matches(m, flt) for m in pool):
+        return random.choice(pool)        # the Master asked for these mons by name: no level cap, even odds
     w = wild_state()
     weighted = [(m, spawn_weight(m, w, channel_id) * (OUTBREAK_WEIGHT if boost and boost in (m["type"], m["name"].lower()) else 1))
                 for m in pool]
@@ -920,6 +935,25 @@ def schedule_server(gid, soon=False):
         for cid in spawn_channel_ids() - paced:
             mult = max(mult, event_mult(cid))
     next_spawn_at[gid] = time.time() + random.uniform(lo, hi) / mult * 60
+    try:
+        set_setting("next_spawn_at", f"{next_spawn_at[gid]:.0f}")   # saved, so a restart doesn't re-roll it
+    except Exception:
+        pass
+
+
+def restore_next_spawn(gid):
+    """After a restart: carry on with the spawn time we'd already planned, instead of rolling a new one.
+    If it passed while we were down, spawn within a few minutes."""
+    try:
+        t = float(setting("next_spawn_at", "") or 0)
+    except Exception:
+        t = 0
+    now = time.time()
+    lo, hi = spawn_range()
+    if not t or t > now + hi * 60 * 2:
+        return False                              # nothing saved (or nonsense): roll fresh
+    next_spawn_at[gid] = t if t > now else now + random.uniform(1, 5) * 60
+    return True
 
 
 def schedule_next(channel_id, soon=False):
@@ -1138,7 +1172,8 @@ async def tick():
         ex("DELETE FROM events WHERE ends_at < ? AND reported=1", (now - 3600,))
         await run_paced_events(gid, now)
         if gid not in next_spawn_at:
-            schedule_server(gid)
+            if not restore_next_spawn(gid):
+                schedule_server(gid)
             continue
         if now < next_spawn_at[gid]:
             continue
@@ -1647,6 +1682,8 @@ def wild_report(channel_id, guild):
         lines.append("• Roaming: ✅ a wild channel, so roaming (\"any\") mons can appear.")
     elif channel_id in roam:
         lines.append("• Roaming: ✅ mons have spawned or been caught here before, so roaming mons can appear.")
+    elif any(e["channel_id"] == channel_id for e in active_events(channel_id)):
+        lines.append("• Roaming: 🎪 not usually, but the event running here brings its mons in.")
     else:
         lines.append("• Roaming: ❌ not a roaming channel yet (`!channels add` to make it one). Only mons that live here can appear.")
     seen = last_activity.get(channel_id)
@@ -1713,6 +1750,23 @@ def wild_report(channel_id, guild):
             cant.setdefault(f"level too high for the wild right now", []).append(f"{m['name']} (Lv {m['level']})")
             continue
         can.append((m, x, chans is not None))
+    if flt:
+        if filter_names_only(flt):
+            named = [m for m in q("SELECT * FROM mons WHERE active=1") if filter_matches(m, flt)
+                     and (migrate or mon_channel_ids(m) is None or channel_id in (mon_channel_ids(m) or ()))]
+            narrowed = [(m, 1.0, channel_id in (mon_channel_ids(m) or ())) for m in named]   # even odds, any level
+            names = {m["name"] for m in named}
+            for why in list(cant):
+                cant[why] = [x for x in cant[why] if not any(x.startswith(n) for n in names)]
+                if not cant[why]:
+                    del cant[why]
+        else:
+            narrowed = [t for t in can if filter_matches(t[0], flt)]
+        if narrowed:
+            for m, _, _ in can:
+                if all(m["name"] != n["name"] for n, _, _ in narrowed):
+                    cant.setdefault(f"not part of the event (only {flt})", []).append(m["name"])
+            can = narrowed
     total = sum(x for _, x, _ in can) or 1
     lines.append("")
     if can:
@@ -2456,12 +2510,13 @@ async def cmd_spawn(message, rest):
 EVENT_HELP = (
     "**Events**\n"
     "`!event #channel <time> [modifiers] [\"name\"]` — time like `90`, `90m` or `6h`. Modifiers, mix as you like:\n"
-    "• `x3` — spawns three times as often · `charm` / `<mon>` — only that type or mon\n"
+    "• `x3` — spawns three times as often · `charm` / `<mon>` / `Hummiphin, Pipkin, Raffluff` — only those\n"
     "• `outbreak charm` / `outbreak <mon>` — that type or mon ×5 more likely (others still appear)\n"
     "• `migration` — every mon can turn up, whatever channel it lives in (level and rarity still count)\n"
     "• `shiny 30` — shinies 1 in 30 · `every 5-10` — its own pace, one mon every 5–10 min · "
     "`window 10` — each stays 10 min\n"
-    "`!event channel #mongo-events` sets the events channel, so you can leave the #channel out. "
+    "`!event channel #mongo-events` sets the events channel, so you can leave the #channel out. Events there run on "
+    "their own clock (every 10–20 min, or the server's pace ÷ your `x`), so normal spawns carry on. "
     "`!event edit 3 shiny 20` changes a running one (a time there means *that long from now*; also `noshiny`, "
     "`nomigration`, `anymon`) · `!event list` · `!event stop` · `!event stop 3`\n"
     "e.g. `!event 6h migration every 5-10 shiny 30 window 10 \"The Great Winter Migration\"`"
@@ -2488,6 +2543,7 @@ def parse_event_spec(rest, guild):
         return None, [_cant_find(unknown)]
     words = without.split()
     minutes, mult, flt, everywhere = None, None, "", False
+    only = []
     migrate, boost, shiny_odds, every, window = 0, "", 0, (0.0, 0.0), 0.0
     leftovers, problems = [], []
     i = 0
@@ -2540,16 +2596,25 @@ def parse_event_spec(rest, guild):
         elif minutes is None and parse_duration(wl) is not None:
             minutes = max(1, min(48 * 60, int(round(parse_duration(wl)))))
         elif wl in TYPES:
-            flt = wl
+            only.append(wl)
         else:
             leftovers.append(words[i])
         i += 1
-    if leftovers and not flt:
-        mon = find_mon(" ".join(leftovers))
-        if mon:
-            flt = mon["name"]
+    if leftovers:
+        # one mon, or a list: "Hummiphin, Pipkin + Raffluff and Contrarip"
+        text = " ".join(leftovers)
+        pieces = [p for p in re.split(r"\s*(?:,|\+|&|\band\b)\s*", text) if p.strip()]
+        found_all = [find_mon(p) for p in pieces]
+        if all(found_all):
+            only += [m["name"] for m in found_all]
         else:
-            problems.append(f"I don't know “{' '.join(leftovers)}”. (`!event help`)")
+            whole = find_mon(text) if len(pieces) > 1 else None
+            if whole:
+                only.append(whole["name"])
+            else:
+                bad = [p for p, m in zip(pieces, found_all) if not m]
+                problems.append(f"I don't know “{', '.join(bad)}”. (`!event help`)")
+    flt = ", ".join(dict.fromkeys(only))
     return {"name": name, "ids": ids, "minutes": minutes, "mult": mult, "flt": flt, "everywhere": everywhere,
             "migrate": migrate, "boost": boost, "shiny_odds": shiny_odds, "every": every,
             "window": window}, problems
@@ -2703,6 +2768,14 @@ async def cmd_event(message, rest):
         await message.channel.send("\n".join(dict.fromkeys(problems)) + "\n(`!event help` for everything.)",
                                    allowed_mentions=NONE_MENTIONS)
         return
+    ec = events_channel()
+    if ec and ids and all(c == ec for c in ids) and not every[1]:
+        # the events channel runs on its own clock, so an event there never eats the server's normal spawns
+        if mult:
+            lo, hi = spawn_range()
+            every = (max(1.0, lo / mult), max(1.0, hi / mult))
+        else:
+            every = EVENT_PACE
     if mult is None:
         mult = 1.0 if every[1] else 3.0          # a paced event sets its own speed
     targets = ids or [None]
@@ -3199,7 +3272,7 @@ def main():
         log.warning("saves: %s — not on a /data volume, so they'll reset on redeploy", DATA_DIR)
     if not MASTER_IDS:
         log.warning("MASTER_IDS isn't set — nobody holds the Mon Master key yet.")
-    log.info("BUILD mongo-13 (!event edit · event channels join the spawn pool · an event brings its mons to its channel · only spawns count for the chat gap · events channel skips waits during events · bot Masters tagged on command replies and event turns · events: channel · migration · outbreak · shiny odds · own pace · rest when ignored · report · !wild debug · evolution loop guard · home mons x3 · mythic rarity · evolves_into pre-evolutions · 4-stage lines · 'any' mons roam every channel a mon has spawned in · one spawn timer per server, longest-waiting channel first · 30-min catch window · no spawn within %d msgs of MON GO · catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", SPAWN_GAP_MESSAGES, int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
+    log.info("BUILD mongo-14 (spawn timer survives restarts · event mon lists · events channel on its own clock · debug shows the event pool · !event edit · event channels join the spawn pool · an event brings its mons to its channel · only spawns count for the chat gap · events channel skips waits during events · bot Masters tagged on command replies and event turns · events: channel · migration · outbreak · shiny odds · own pace · rest when ignored · report · !wild debug · evolution loop guard · home mons x3 · mythic rarity · evolves_into pre-evolutions · 4-stage lines · 'any' mons roam every channel a mon has spawned in · one spawn timer per server, longest-waiting channel first · 30-min catch window · no spawn within %d msgs of MON GO · catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", SPAWN_GAP_MESSAGES, int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
     client.run(TOKEN, log_handler=None)
 
 
