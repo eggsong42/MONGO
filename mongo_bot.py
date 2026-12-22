@@ -774,6 +774,9 @@ def spawn_channel_ids():
         chans = mon_channel_ids(m)
         if chans:
             ids |= chans
+    for e in active_events():               # a channel with an event aimed at it is in the game while it runs
+        if e["channel_id"]:
+            ids.add(int(e["channel_id"]))
     return ids
 
 
@@ -871,6 +874,8 @@ def pick_mon(channel_id):
             flt = e["filter"]
         if e["migrate"]:
             migrate = True
+        if e["channel_id"] == channel_id and (e["filter"] or is_events_channel(channel_id)):
+            migrate = True     # an event aimed here brings its mons here, wherever they usually live
         if e["boost"] and not boost:
             boost = e["boost"].lower()
     pool = eligible_mons(channel_id, flt, migrate)
@@ -1674,7 +1679,8 @@ def wild_report(channel_id, guild):
                                             "; no stretch during warm-up"))
     evs = active_events(channel_id)
     flt = next((e["filter"] for e in evs if e["filter"]), "")
-    migrate = any(e["migrate"] for e in evs)
+    migrate = any(e["migrate"] or (e["channel_id"] == channel_id and (e["filter"] or is_events_channel(channel_id)))
+                  for e in evs)
     boost = next((e["boost"].lower() for e in evs if e["boost"]), "")
     for e in evs:
         mods = event_summary(e)
@@ -3098,7 +3104,7 @@ def main():
         log.warning("saves: %s — not on a /data volume, so they'll reset on redeploy", DATA_DIR)
     if not MASTER_IDS:
         log.warning("MASTER_IDS isn't set — nobody holds the Mon Master key yet.")
-    log.info("BUILD mongo-12b (only spawns count for the chat gap · events channel skips waits during events · bot Masters tagged on command replies and event turns · events: channel · migration · outbreak · shiny odds · own pace · rest when ignored · report · !wild debug · evolution loop guard · home mons x3 · mythic rarity · evolves_into pre-evolutions · 4-stage lines · 'any' mons roam every channel a mon has spawned in · one spawn timer per server, longest-waiting channel first · 30-min catch window · no spawn within %d msgs of MON GO · catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", SPAWN_GAP_MESSAGES, int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
+    log.info("BUILD mongo-12c (event channels join the spawn pool · an event brings its mons to its channel · only spawns count for the chat gap · events channel skips waits during events · bot Masters tagged on command replies and event turns · events: channel · migration · outbreak · shiny odds · own pace · rest when ignored · report · !wild debug · evolution loop guard · home mons x3 · mythic rarity · evolves_into pre-evolutions · 4-stage lines · 'any' mons roam every channel a mon has spawned in · one spawn timer per server, longest-waiting channel first · 30-min catch window · no spawn within %d msgs of MON GO · catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", SPAWN_GAP_MESSAGES, int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
     client.run(TOKEN, log_handler=None)
 
 
