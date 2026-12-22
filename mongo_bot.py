@@ -697,11 +697,27 @@ class Spawn:
 active_spawns = {}      # channel_id -> Spawn
 next_spawn_at = {}      # server id -> unix time of that server's next spawn (one timer per server)
 last_activity = {}      # channel_id -> unix time of the last message from anyone else
-since_mongo = {}        # channel_id -> messages from others since MON GO last posted there
+since_mongo = {}        # channel_id -> messages from others since a mon last spawned there
+
+
+def is_spawn_post(text):
+    t = text or ""
+    return "**A wild " in t and "appeared!**" in t
+
+
+def is_events_channel(channel_id):
+    """The dedicated events channel, while an event runs there, is a reserve: it doesn't wait for
+    chatter or a chat gap. (With no event on, it follows the normal rules.)"""
+    try:
+        return (channel_id is not None and channel_id == events_channel()
+                and any(e["channel_id"] == channel_id for e in active_events(channel_id)))
+    except Exception:
+        return False
 
 
 async def mongo_posted_recently(channel):
-    """True if MON GO is among the channel's last SPAWN_GAP_MESSAGES messages."""
+    """True if a mon spawned among the channel's last SPAWN_GAP_MESSAGES messages. Only spawns count:
+    MON GO answering a command (a !wild debug, a !dex) doesn't hold the wildlife back."""
     if not SPAWN_GAP_MESSAGES:
         return False
     cid = channel.id
@@ -710,7 +726,7 @@ async def mongo_posted_recently(channel):
         try:
             i = 0
             async for m in channel.history(limit=SPAWN_GAP_MESSAGES):
-                if client.user is not None and m.author.id == client.user.id:
+                if client.user is not None and m.author.id == client.user.id and is_spawn_post(m.content):
                     n = i
                     break
                 i += 1
@@ -1036,7 +1052,7 @@ async def expire_spawn(sp):
         else:
             ex("UPDATE events SET ignored=ignored+1 WHERE id=?", (sp.event_id,))
             ev = q1("SELECT * FROM events WHERE id=?", (sp.event_id,))
-            if (ev and EVENT_IGNORE_PAUSE and ev["every_hi"] and not ev["paused"]
+            if (ev and EVENT_IGNORE_PAUSE and ev["channel_id"] and not ev["paused"]
                     and ev["ignored"] >= EVENT_IGNORE_PAUSE and ev["ends_at"] > time.time()):
                 ex("UPDATE events SET paused=1 WHERE id=?", (sp.event_id,))
                 rest_ev = ev
@@ -1131,10 +1147,14 @@ async def tick():
                 continue                       # not a channel on this server
             if cid in active_spawns:
                 continue
-            if window and now - last_activity.get(cid, 0) > window:
+            ev_here = event_for(cid)
+            if ev_here is not None and ev_here["paused"] and ev_here["channel_id"] == cid:
+                continue                       # its event is resting until someone talks
+            reserve = is_events_channel(cid)
+            if window and not reserve and now - last_activity.get(cid, 0) > window:
                 continue                       # nobody's around; wait for someone to talk
-            if await mongo_posted_recently(channel):
-                continue                       # MON GO spoke here lately; let the chat breathe first
+            if not reserve and await mongo_posted_recently(channel):
+                continue                       # a mon spawned here lately; let the chat breathe first
             cands.append((event_mult(cid), last_spawn_time(cid), random.random(), cid, channel))
         if not cands:
             continue                           # still due; try again next tick
@@ -1625,7 +1645,10 @@ def wild_report(channel_id, guild):
     else:
         lines.append("• Roaming: ❌ not a roaming channel yet (`!channels add` to make it one). Only mons that live here can appear.")
     seen = last_activity.get(channel_id)
-    if not ACTIVE_WINDOW_MINUTES:
+    reserve = is_events_channel(channel_id)
+    if reserve:
+        lines.append("• People around / chat gap: not needed, this is the events channel.")
+    elif not ACTIVE_WINDOW_MINUTES:
         lines.append("• People around: no check (spawns even in quiet channels).")
     elif seen and now - seen <= ACTIVE_WINDOW_MINUTES * 60:
         lines.append(f"• People around: ✅ last message <t:{int(seen)}:R>.")
@@ -1633,8 +1656,10 @@ def wild_report(channel_id, guild):
         lines.append(f"• People around: ⏸️ no messages in the last {ACTIVE_WINDOW_MINUTES:g} min that I've seen "
                      f"(since my last restart), so this channel waits until someone talks.")
     gap = since_mongo.get(channel_id)
-    if SPAWN_GAP_MESSAGES and gap is not None and gap < SPAWN_GAP_MESSAGES:
-        lines.append(f"• Chat gap: ⏸️ I posted here {gap} message{'s' if gap != 1 else ''} ago; "
+    if reserve:
+        pass
+    elif SPAWN_GAP_MESSAGES and gap is not None and gap < SPAWN_GAP_MESSAGES:
+        lines.append(f"• Chat gap: ⏸️ a mon spawned here {gap} message{'s' if gap != 1 else ''} ago; "
                      f"I wait for {SPAWN_GAP_MESSAGES} before spawning here again.")
     else:
         lines.append("• Chat gap: ✅")
@@ -3022,7 +3047,8 @@ def find_mid_command(message):
 @client.event
 async def on_message(message):
     if client.user is not None and message.author.id == client.user.id:
-        since_mongo[getattr(message.channel, "id", None)] = 0
+        if is_spawn_post(message.content):
+            since_mongo[getattr(message.channel, "id", None)] = 0
         return
     if getattr(message.channel, "id", None) in since_mongo:
         since_mongo[message.channel.id] += 1
@@ -3072,7 +3098,7 @@ def main():
         log.warning("saves: %s — not on a /data volume, so they'll reset on redeploy", DATA_DIR)
     if not MASTER_IDS:
         log.warning("MASTER_IDS isn't set — nobody holds the Mon Master key yet.")
-    log.info("BUILD mongo-12 (bot Masters tagged on command replies and event turns · events: channel · migration · outbreak · shiny odds · own pace · rest when ignored · report · !wild debug · evolution loop guard · home mons x3 · mythic rarity · evolves_into pre-evolutions · 4-stage lines · 'any' mons roam every channel a mon has spawned in · one spawn timer per server, longest-waiting channel first · 30-min catch window · no spawn within %d msgs of MON GO · catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", SPAWN_GAP_MESSAGES, int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
+    log.info("BUILD mongo-12b (only spawns count for the chat gap · events channel skips waits during events · bot Masters tagged on command replies and event turns · events: channel · migration · outbreak · shiny odds · own pace · rest when ignored · report · !wild debug · evolution loop guard · home mons x3 · mythic rarity · evolves_into pre-evolutions · 4-stage lines · 'any' mons roam every channel a mon has spawned in · one spawn timer per server, longest-waiting channel first · 30-min catch window · no spawn within %d msgs of MON GO · catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", SPAWN_GAP_MESSAGES, int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
     client.run(TOKEN, log_handler=None)
 
 
