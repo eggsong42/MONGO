@@ -61,14 +61,14 @@ A creature-catching game that lives in your Discord channels. Mons wander in, th
 
 ## Events
 
-Set the events channel once: `!event channel #mongo-events`. After that, any event with no channel named goes there.
+Set the events channel once: `!event channel #mongo-events`. After that, any event with no channel named goes there. Events in the events channel always run on their own clock (every 10–20 minutes, or the server's pace divided by your `x`), so normal spawns everywhere else carry on as usual.
 
 `!event [#channel|all] <time> [modifiers] ["name"]`. The time can be `90`, `90m` or `6h`. Mix any of these:
 
 | Modifier | What it does |
 |---|---|
 | `x3` | Spawns three times as often (the default for an event without its own pace) |
-| `charm` / `<mon>` | Only that type or that mon spawns |
+| `charm` / `<mon>` / `Hummiphin, Pipkin, Raffluff` | Only that type, that mon, or the mons you list (separate with commas, `+` or `and`). A list of named mons gets even odds and ignores the level cap |
 | `outbreak charm` / `outbreak <mon>` | That type or mon is ×5 more likely, and everything else can still appear |
 | `migration` | Every mon can turn up, whatever channel it usually lives in. Level and rarity still count |
 | `shiny 30` | Shinies are 1 in 30 while it runs |
