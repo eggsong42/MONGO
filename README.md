@@ -8,7 +8,7 @@ A creature-catching game that lives in your Discord channels. Mons wander in, th
 
 ## How it plays
 
-- Every so often (30–90 minutes by default, for the whole server), a mon **spawns** in one of the game's channels: whichever has waited longest, as long as someone's been talking there and MON GO hasn't posted in its last 30 messages. It posts its art, its type, its level and a challenge.
+- Every so often (30–90 minutes by default, for the whole server), a mon **spawns** in one of the game's channels: whichever has waited longest, as long as someone's been talking there and no mon has spawned in its last 30 messages (command answers don't count). The events channel skips both waits while an event runs there. It posts its art, its type, its level and a challenge.
 - Anyone gets **two tries** at it: `!catch <answer>`, or just **reply** to the spawn message. Bots can also mention MON GO with their answer.
 - If your stat in that type (💗 Charm / 🔥 Fight / 🔮 Intellect) is **at least the mon's level**, a decent answer usually catches it (75%, or it **breaks free** and you can try again; a 🌌 mythic only 10%). No AI call, no cost.
 - If you're reaching **above your level**, the mon judges your answer in character with one small AI call. The bigger the gap, the better the answer has to be. Riddle mons also accept the right answer outright.
