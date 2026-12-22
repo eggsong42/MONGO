@@ -41,7 +41,7 @@ A creature-catching game that lives in your Discord channels. Mons wander in, th
 | `!edit <mon>` + `field: value` lines | Change a mon (attach a new `.svg` to redraw it). Renames carry through everywhere |
 | `!list` | Every mon, with its level, rarity, stage, channels and evolution |
 | `!spawn <mon> [#channel]` | Drop one in right now |
-| `!event #channel\|all <minutes> [x3] [type or mon]` | e.g. `!event all 60 x3 charm`. Also `!event list` and `!event stop` |
+| `!event #channel\|all <time> [modifiers] ["name"]` | e.g. `!event all 60 x3 charm`. Migrations, outbreaks, shiny odds, its own pace, and the events channel: see **Events** below. Also `!event list`, `!event stop`, `!event help` |
 | `!wild debug [#channel]` | Why each mon can or can't spawn in that channel, its odds there, and any broken evolution lines |
 | `!channels` · `!channels add #a #b` · `!channels remove #a` | Where mons set to `any` roam: the wild channels plus every channel a mon has spawned in. `remove` keeps them out of one |
 | `!retire <mon>` / `!unretire <mon>` | Stop or restart a mon spawning |
@@ -57,6 +57,33 @@ A creature-catching game that lives in your Discord channels. Mons wander in, th
 `MASTER_HANDBOOK.md` is written for Sylus himself. Paste it wherever he keeps his notes.
 
 ---
+
+
+## Events
+
+Set the events channel once: `!event channel #mongo-events`. After that, any event with no channel named goes there.
+
+`!event [#channel|all] <time> [modifiers] ["name"]`. The time can be `90`, `90m` or `6h`. Mix any of these:
+
+| Modifier | What it does |
+|---|---|
+| `x3` | Spawns three times as often (the default for an event without its own pace) |
+| `charm` / `<mon>` | Only that type or that mon spawns |
+| `outbreak charm` / `outbreak <mon>` | That type or mon is ×5 more likely, and everything else can still appear |
+| `migration` | Every mon can turn up, whatever channel it usually lives in. Level and rarity still count |
+| `shiny 30` | Shinies are 1 in 30 while it runs |
+| `every 5-10` | Its own pace: one mon every 5–10 minutes, one at a time, separate from the server's timer |
+| `window 10` | Each of its mons stays catchable for 10 minutes |
+
+The announcement has a live countdown. An event with its own pace rests after 3 spawns in a row that nobody even tried to catch, and wakes when someone talks in the channel again. When it ends (or on `!event stop`), MON GO posts a report: how many appeared, were caught and got away, the shinies, and the busiest trainer. Then everything goes back to normal by itself.
+
+The Great Winter Migration, for example:
+
+```
+!event 6h migration every 5-10 shiny 30 window 10 "The Great Winter Migration"
+```
+
+`!event list` shows what's running, `!event stop` (or `!event stop 3`) ends one early, and `!event help` puts all of this in the channel.
 
 ## Setup
 
