@@ -70,6 +70,8 @@ MON GO replies with a preview. Answer **`!confirm`** to make it real, **`!cancel
 | `!list` | Every mon at a glance |
 | `!spawn <mon> [#channel]` | Release one right now, anywhere |
 | `!event #channel <minutes> x3 [type or mon]` | Spawn frenzy, e.g. `!event #general 30 x3 fight` or `!event all 60 x2 Orchidiva`. Also `!event list` and `!event stop` |
+| `!event channel #mongo-events` | Your wildlife reserve: events with no channel named go there |
+| `!event 6h migration every 5-10 shiny 30 window 10 "The Great Winter Migration"` | A named event with its own pace (one mon every 5–10 min), shinies at 1 in 30, every mon allowed in, 10 minutes each. Also `outbreak charm` / `outbreak <mon>` (×5 likelier). It rests after 3 ignored spawns, wakes when someone talks, and posts a report at the end. `!event help` lists it all |
 | `!channels add #a #b` / `!channels remove #a` | Where the `any` mons roam (wild channels plus anywhere a mon has spawned; `remove` keeps them out of a channel) |
 | `!wild debug [#channel]` | Behind the curtain: whether that channel roams, whether people are around, which mons can spawn there (with odds), which can't and why, and whether every evolution line is sound |
 | `!retire <mon>` / `!unretire <mon>` | Take a mon out of the wild without deleting it |

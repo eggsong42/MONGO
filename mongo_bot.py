@@ -125,6 +125,8 @@ ACTIVE_DAYS = _env_float("ACTIVE_DAYS", 14)
 STAGE_WEIGHT = {1: 1.0, 2: _env_float("STAGE2_WEIGHT", 0.33), 3: _env_float("STAGE3_WEIGHT", 0.1), 4: _env_float("STAGE4_WEIGHT", 0.05)}
 RARITY_EMOJI = {"common": "⚪", "uncommon": "🟢", "rare": "🔷", "legendary": "🌟", "mythic": "🌌"}
 MAX_LEVEL = 50
+OUTBREAK_WEIGHT = _env_float("OUTBREAK_WEIGHT", 5)  # an outbreak's type/mon counts ×5
+EVENT_IGNORE_PAUSE = int(_env_float("EVENT_IGNORE_PAUSE", 3))   # an event rests after this many ignored spawns
 HOME_WEIGHT = _env_float("HOME_WEIGHT", 3)       # a channel's own mons count ×3 there, so roamers don't drown them out
 MAX_STAGES = int(_env_float("MAX_STAGES", 4))   # egg → larva → pupa → adult
 SVG_MAX_BYTES = 2_000_000
@@ -170,6 +172,26 @@ CREATE INDEX IF NOT EXISTS caught_user ON caught(user_id);
 """
 
 
+EVENT_COLUMNS = (
+    ("name", "TEXT DEFAULT ''"),            # e.g. The Great Winter Migration
+    ("shiny_odds", "INTEGER DEFAULT 0"),    # 1 in N while it runs; 0 = the normal odds
+    ("migrate", "INTEGER DEFAULT 0"),       # 1 = every mon can turn up, whatever channel it lives in
+    ("boost", "TEXT DEFAULT ''"),           # outbreak: this type or mon counts ×OUTBREAK_WEIGHT
+    ("every_lo", "REAL DEFAULT 0"),         # its own spawn pace in minutes (0 = the server's timer)
+    ("every_hi", "REAL DEFAULT 0"),
+    ("window", "REAL DEFAULT 0"),           # how long its mons stay catchable (0 = the server's window)
+    ("next_at", "REAL DEFAULT 0"),
+    ("ignored", "INTEGER DEFAULT 0"),       # spawns in a row nobody even tried
+    ("paused", "INTEGER DEFAULT 0"),
+    ("spawns", "INTEGER DEFAULT 0"),
+    ("catches", "INTEGER DEFAULT 0"),
+    ("escapes", "INTEGER DEFAULT 0"),
+    ("shinies", "INTEGER DEFAULT 0"),
+    ("home", "INTEGER DEFAULT 0"),          # where the Master started it (for the report)
+    ("reported", "INTEGER DEFAULT 0"),
+)
+
+
 def db_path_for(guild_id):
     return os.path.join(DATA_DIR, f"mongo-{int(guild_id)}.db")
 
@@ -185,6 +207,10 @@ def open_db(path):
     cols = {r[1] for r in conn.execute("PRAGMA table_info(mons)")}
     if "look" not in cols:                                  # saves made before mons had a "look"
         conn.execute("ALTER TABLE mons ADD COLUMN look TEXT DEFAULT ''")
+    ecols = {r[1] for r in conn.execute("PRAGMA table_info(events)")}
+    for col, kind in EVENT_COLUMNS:                         # saves made before events had modifiers
+        if col not in ecols:
+            conn.execute(f"ALTER TABLE events ADD COLUMN {col} {kind}")
     return conn
 
 
@@ -653,14 +679,16 @@ async def judge(mon, answer, stat, who):
 # SPAWNS
 # ══════════════════════════════════════════════════════════════════════════════
 class Spawn:
-    def __init__(self, channel_id, mon, shiny, guild_id=None):
+    def __init__(self, channel_id, mon, shiny, guild_id=None, event=None):
         self.channel_id = channel_id
         self.guild_id = guild_id
         self.mon = mon
         self.shiny = shiny
+        self.event_id = event["id"] if event else None
         self.message_id = None
         self.started = time.time()
-        self.expires = self.started + catch_window() * 60
+        win = (event["window"] if event and event["window"] else 0) or catch_window()
+        self.expires = self.started + win * 60
         self.attempted = {}     # user_id -> tries used
         self.lock = asyncio.Lock()
         self.done = False
@@ -746,12 +774,39 @@ def event_mult(channel_id):
     return max([e["mult"] for e in evs] + [1.0])
 
 
-def eligible_mons(channel_id, flt=""):
-    wild = channel_id in roam_channels()
+def event_for(channel_id):
+    """The event that owns spawns in this channel right now: one aimed at this channel first."""
+    evs = active_events(channel_id)
+    if not evs:
+        return None
+    evs.sort(key=lambda e: (0 if e["channel_id"] == channel_id else 1, -e["id"]))
+    return evs[0]
+
+
+def paced_channels():
+    """Channels running an event with its own spawn pace: the server's timer leaves them alone."""
+    return {e["channel_id"] for e in active_events() if e["channel_id"] and e["every_hi"]}
+
+
+def event_bump(event_id, **adds):
+    if not event_id:
+        return
+    for col, n in adds.items():
+        if col in ("spawns", "catches", "escapes", "shinies"):
+            ex(f"UPDATE events SET {col}={col}+? WHERE id=?", (n, event_id))
+
+
+def events_channel():
+    v = setting("events_channel", "")
+    return int(v) if v.isdigit() else None
+
+
+def eligible_mons(channel_id, flt="", migrate=False):
+    wild = migrate or channel_id in roam_channels()
     out = []
     for m in q("SELECT * FROM mons WHERE active=1"):
         chans = mon_channel_ids(m)
-        if (chans is None and wild) or (chans and channel_id in chans):
+        if migrate or (chans is None and wild) or (chans and channel_id in chans):
             out.append(m)
     if flt:
         f = flt.lower()
@@ -794,18 +849,22 @@ def spawn_weight(m, w, channel_id=None):
 
 
 def pick_mon(channel_id):
-    flt = ""
+    flt, migrate, boost = "", False, ""
     for e in active_events(channel_id):
-        if e["filter"]:
+        if e["filter"] and not flt:
             flt = e["filter"]
-            break
-    pool = eligible_mons(channel_id, flt)
+        if e["migrate"]:
+            migrate = True
+        if e["boost"] and not boost:
+            boost = e["boost"].lower()
+    pool = eligible_mons(channel_id, flt, migrate)
     if not pool:
         return None
     if flt and flt not in TYPES and any(m["name"].lower() == flt.lower() for m in pool):
         return random.choice(pool)        # the Master asked for this mon by name: no level cap
     w = wild_state()
-    weighted = [(m, spawn_weight(m, w, channel_id)) for m in pool]
+    weighted = [(m, spawn_weight(m, w, channel_id) * (OUTBREAK_WEIGHT if boost and boost in (m["type"], m["name"].lower()) else 1))
+                for m in pool]
     weighted = [(m, x) for m, x in weighted if x > 0]
     if not weighted:
         return None                        # nothing here is low enough yet
@@ -836,7 +895,8 @@ def schedule_server(gid, soon=False):
     lo, hi = (1, 5) if soon else spawn_range()
     mult = 1.0
     if not soon:
-        for cid in spawn_channel_ids():
+        paced = paced_channels()
+        for cid in spawn_channel_ids() - paced:
             mult = max(mult, event_mult(cid))
     next_spawn_at[gid] = time.time() + random.uniform(lo, hi) / mult * 60
 
@@ -925,9 +985,11 @@ async def do_spawn(channel, mon, shiny=None):
     """Put a mon into a channel. Returns the Spawn, or None if one's already there."""
     if channel.id in active_spawns:
         return None
+    ev = event_for(channel.id)
     if shiny is None:
-        shiny = bool(SHINY_ODDS) and random.randint(1, SHINY_ODDS) == 1
-    sp = Spawn(channel.id, mon, shiny, getattr(getattr(channel, "guild", None), "id", None))
+        odds = (ev["shiny_odds"] if ev and ev["shiny_odds"] else 0) or SHINY_ODDS
+        shiny = bool(odds) and random.randint(1, odds) == 1
+    sp = Spawn(channel.id, mon, shiny, getattr(getattr(channel, "guild", None), "id", None), event=ev)
     try:
         set_setting(f"last_spawn_{channel.id}", f"{time.time():.0f}")
     except Exception:
@@ -953,6 +1015,7 @@ async def do_spawn(channel, mon, shiny=None):
     ex("INSERT OR REPLACE INTO live_spawns(channel_id,message_id,mon_name,shiny,started,expires) VALUES(?,?,?,?,?,?)",
        (channel.id, msg.id, mon["name"], 1 if shiny else 0, sp.started, sp.expires))
     mark_seen(mon["name"], spawned=True)
+    event_bump(sp.event_id, spawns=1, shinies=1 if shiny else 0)
     log.info("spawned %s%s in #%s", mon["name"], " (shiny)" if shiny else "", getattr(channel, "name", channel.id))
     return sp
 
@@ -965,6 +1028,19 @@ async def expire_spawn(sp):
     active_spawns.pop(sp.channel_id, None)
     ex("DELETE FROM live_spawns WHERE channel_id=?", (sp.channel_id,))
     schedule_next(sp.channel_id)
+    rest_note = ""
+    if sp.event_id:
+        event_bump(sp.event_id, escapes=1)
+        if sp.attempted:
+            ex("UPDATE events SET ignored=0 WHERE id=?", (sp.event_id,))
+        else:
+            ex("UPDATE events SET ignored=ignored+1 WHERE id=?", (sp.event_id,))
+            ev = q1("SELECT * FROM events WHERE id=?", (sp.event_id,))
+            if (ev and EVENT_IGNORE_PAUSE and ev["every_hi"] and not ev["paused"]
+                    and ev["ignored"] >= EVENT_IGNORE_PAUSE and ev["ends_at"] > time.time()):
+                ex("UPDATE events SET paused=1 WHERE id=?", (sp.event_id,))
+                rest_note = (f"\n🌙 *{EVENT_IGNORE_PAUSE} mons in a row wandered off unnoticed, so the "
+                             f"{ev['name'] or 'event'} rests until someone says something here.*")
     channel = _channel(sp.channel_id)
     if channel is None:
         return
@@ -980,7 +1056,7 @@ async def expire_spawn(sp):
         log.warning("couldn't mark the spawn as fled: %s", e)
     line = f" “{sp.mon['flee_line']}”" if sp.mon["flee_line"] else ""
     try:
-        await channel.send(f"💨 *{sp.mon['name']} fled.*{line}", allowed_mentions=NONE_MENTIONS)
+        await channel.send(f"💨 *{sp.mon['name']} fled.*{line}{rest_note}", allowed_mentions=NONE_MENTIONS)
     except Exception as e:
         log.warning("flee message failed: %s", e)
 
@@ -1003,7 +1079,7 @@ async def restore_spawns(gid):
         if msg is None:
             ex("DELETE FROM live_spawns WHERE channel_id=?", (cid,))
             continue
-        sp = Spawn(cid, mon, bool(r["shiny"]), gid)
+        sp = Spawn(cid, mon, bool(r["shiny"]), gid, event=event_for(cid))
         sp.started, sp.expires = r["started"], r["expires"]
         sp.message_id, sp.message = msg.id, msg
         active_spawns[cid] = sp
@@ -1031,7 +1107,9 @@ async def tick():
     window = ACTIVE_WINDOW_MINUTES * 60
     for gid in _guild_ids():
         use_guild(gid)
-        ex("DELETE FROM events WHERE ends_at < ?", (now - 3600,))
+        await finish_events(now)
+        ex("DELETE FROM events WHERE ends_at < ? AND reported=1", (now - 3600,))
+        await run_paced_events(gid, now)
         if gid not in next_spawn_at:
             schedule_server(gid)
             continue
@@ -1040,7 +1118,8 @@ async def tick():
         # The server is due one spawn. Pick the channel that's gone longest without one,
         # among those with people around and no MON GO post in their recent messages.
         cands = []
-        for cid in spawn_channel_ids():
+        paced = paced_channels()
+        for cid in spawn_channel_ids() - paced:
             channel = _channel(cid)
             if channel is None or _guild_of(channel) != gid:
                 continue                       # not a channel on this server
@@ -1061,6 +1140,90 @@ async def tick():
                 await do_spawn(channel, mon)
                 break
         schedule_server(gid)
+
+
+def event_pace(ev):
+    lo, hi = ev["every_lo"] or ev["every_hi"], ev["every_hi"]
+    return random.uniform(min(lo, hi), max(lo, hi)) * 60
+
+
+async def run_paced_events(gid, now):
+    """Events with their own pace spawn on their own clock, one mon at a time per channel."""
+    for ev in active_events():
+        cid = ev["channel_id"]
+        if not cid or not ev["every_hi"] or ev["paused"]:
+            continue
+        channel = _channel(cid)
+        if channel is None or _guild_of(channel) != gid or cid in active_spawns:
+            continue
+        if now < (ev["next_at"] or 0):
+            continue
+        mon = pick_mon(cid)
+        if mon is not None:
+            await do_spawn(channel, mon)
+        ex("UPDATE events SET next_at=? WHERE id=?", (now + event_pace(ev), ev["id"]))
+
+
+def event_summary(ev, minutes=None):
+    bits = []
+    if ev["migrate"]:
+        bits.append("🌿 every mon can turn up, whichever channel it usually lives in")
+    if ev["filter"]:
+        bits.append(f"🎯 only {ev['filter']}")
+    if ev["boost"]:
+        bits.append(f"🐾 outbreak: {ev['boost']} ×{OUTBREAK_WEIGHT:g} more likely")
+    if ev["shiny_odds"]:
+        bits.append(f"✨ shinies 1 in {ev['shiny_odds']}")
+    if ev["every_hi"]:
+        lo, hi = ev["every_lo"] or ev["every_hi"], ev["every_hi"]
+        bits.append(f"⏱️ a mon every {lo:g}–{hi:g} min" if lo != hi else f"⏱️ a mon every {hi:g} min")
+    elif ev["mult"] and ev["mult"] != 1:
+        bits.append(f"⏩ spawns ×{ev['mult']:g}")
+    if ev["window"]:
+        bits.append(f"⏳ each stays {ev['window']:g} min")
+    return bits
+
+
+async def finish_events(now):
+    """Wrap up events that have run out: post the end-of-event report once."""
+    for ev in q("SELECT * FROM events WHERE ends_at <= ? AND reported=0", (now,)):
+        ex("UPDATE events SET reported=1 WHERE id=?", (ev["id"],))
+        where = _channel(ev["channel_id"]) if ev["channel_id"] else None
+        where = where or (_channel(ev["home"]) if ev["home"] else None)
+        if where is None:
+            continue
+        name = ev["name"] or "The event"
+        lo = ev["created_at"] or (ev["ends_at"] - 3600)
+        args = [lo, ev["ends_at"] + 60]
+        cond = ""
+        if ev["channel_id"]:
+            cond, args = " AND channel_id=?", args + [ev["channel_id"]]
+        shiny_names = [r["mon_name"] for r in q(
+            f"SELECT mon_name FROM caught WHERE shiny=1 AND caught_at BETWEEN ? AND ?{cond}", tuple(args))]
+        top = q1(f"SELECT p.name AS name, COUNT(*) AS n FROM caught c JOIN players p ON p.user_id=c.user_id "
+                 f"WHERE c.caught_at BETWEEN ? AND ?{cond.replace('channel_id', 'c.channel_id')} "
+                 f"GROUP BY c.user_id ORDER BY n DESC LIMIT 1", tuple(args))
+        hours = max(0.0, (ev["ends_at"] - lo) / 3600)
+        lines = [f"📊 **{name} is over!** ({hours:.1f} h)",
+                 f"🥭 {ev['spawns']} mon{'s' if ev['spawns'] != 1 else ''} appeared · ✅ {ev['catches']} caught · "
+                 f"💨 {ev['escapes']} got away · ✨ {ev['shinies']} shin{'ies' if ev['shinies'] != 1 else 'y'} spotted"]
+        if shiny_names:
+            lines.append("✨ Shinies caught: " + ", ".join(shiny_names))
+        if top and top["n"]:
+            lines.append(f"🏆 Busiest trainer: **{top['name']}** with {top['n']}")
+        lines.append("Everything's back to normal now.")
+        try:
+            await where.send("\n".join(lines)[:2000], allowed_mentions=NONE_MENTIONS)
+        except Exception as e:
+            log.warning("event report failed: %s", e)
+
+
+def wake_paused_event(channel_id):
+    """Someone spoke in a channel whose event was resting: start it again in a minute or two."""
+    for ev in active_events(channel_id):
+        if ev["paused"] and ev["channel_id"] == channel_id:
+            ex("UPDATE events SET paused=0, ignored=0, next_at=? WHERE id=?",
+               (time.time() + random.uniform(60, 120), ev["id"]))
 
 
 async def spawn_loop():
@@ -1172,6 +1335,9 @@ async def handle_attempt(message, sp, answer):
             return
         sp.done = True
     # ── caught ──
+    if sp.event_id:
+        event_bump(sp.event_id, catches=1)
+        ex("UPDATE events SET ignored=0 WHERE id=?", (sp.event_id,))
     active_spawns.pop(sp.channel_id, None)
     ex("DELETE FROM live_spawns WHERE channel_id=?", (sp.channel_id,))
     schedule_next(sp.channel_id)
@@ -1466,25 +1632,37 @@ def wild_report(channel_id, guild):
           f"{w['cap']} (warm-up, {w['days_left']:.1f} days left)" if w["warm"] else f"{w['cap']}")
     lines.append(f"• Wild level: {lv}" + (f"; now and then up to Lv {w['cap'] + STRETCH}" if w["stretch"] else
                                             "; no stretch during warm-up"))
-    flt = next((e["filter"] for e in active_events(channel_id) if e["filter"]), "")
+    evs = active_events(channel_id)
+    flt = next((e["filter"] for e in evs if e["filter"]), "")
+    migrate = any(e["migrate"] for e in evs)
+    boost = next((e["boost"].lower() for e in evs if e["boost"]), "")
+    for e in evs:
+        mods = event_summary(e)
+        lines.append(f"• Event: {e['name'] or '#' + str(e['id'])} until <t:{int(e['ends_at'])}:t>"
+                     + (" (🌙 resting until someone talks)" if e["paused"] else "")
+                     + (f" · {' · '.join(mods)}" if mods else ""))
     if flt:
-        lines.append(f"• Event running: only **{flt}** spawns here while it lasts (if any match).")
+        lines.append(f"• Only **{flt}** spawns here while the event lasts (if any match).")
     can, cant = [], {}
     for m in q("SELECT * FROM mons ORDER BY level, name"):
         chans = mon_channel_ids(m)
         if not m["active"]:
             cant.setdefault("retired", []).append(m["name"])
             continue
-        if chans is None and channel_id not in roam:
+        if migrate:
+            chans = None if chans is None or channel_id not in chans else chans
+        elif chans is None and channel_id not in roam:
             cant.setdefault("roams, but this isn't a roaming channel", []).append(m["name"])
             continue
-        if chans is not None and channel_id not in chans:
+        if chans is not None and channel_id not in chans and not migrate:
             homes = [c for c in chans if _channel(c) is not None and _guild_of(_channel(c)) == guild]
             why = ("lives in " + " ".join(f"<#{c}>" for c in sorted(homes))) if homes else \
                   "lives in a channel I can't see on this server"
             cant.setdefault(why, []).append(m["name"])
             continue
         x = spawn_weight(m, w, channel_id)
+        if boost and boost in (m["type"], m["name"].lower()):
+            x *= OUTBREAK_WEIGHT
         if x <= 0:
             cant.setdefault(f"level too high for the wild right now", []).append(f"{m['name']} (Lv {m['level']})")
             continue
@@ -1686,8 +1864,8 @@ GO_MENU_2 = (
     "🗝️ **Running the wild**\n"
     "**`!edit <mon>`** then `field: value` lines (and/or attach a new .svg) · **`!list`** — every mon\n"
     "**`!spawn <mon> [#channel]`** — drop one in right now\n"
-    "**`!event #channel|all <minutes> [x3] [type or mon]`** — e.g. `!event #general 60 x3 charm` · "
-    "`!event list` · `!event stop`\n"
+    "**`!event #channel|all <time> [x3] [type or mon]`** — e.g. `!event #general 60 x3 charm` · "
+    "`!event list` · `!event stop` · **`!event help`** for migrations, outbreaks, shiny odds, own pace and the events channel\n"
     "**`!channels`** · `!channels add #a #b` · `!channels remove #a` — where `any` mons roam\n"
     "**`!retire <mon>`** / **`!unretire <mon>`** — stop or restart it spawning\n"
     "**`!wild`** — how strong the wild is (it starts gentle and grows with the trainers) · "
@@ -2231,70 +2409,191 @@ async def cmd_spawn(message, rest):
         await message.channel.send(f"🌿 {mon['name']} has been released into <#{channel.id}>.", allowed_mentions=NONE_MENTIONS)
 
 
+EVENT_HELP = (
+    "**Events**\n"
+    "`!event #channel <time> [modifiers] [\"name\"]` — time like `90`, `90m` or `6h`. Modifiers, mix as you like:\n"
+    "• `x3` — spawns three times as often · `charm` / `<mon>` — only that type or mon\n"
+    "• `outbreak charm` / `outbreak <mon>` — that type or mon ×5 more likely (others still appear)\n"
+    "• `migration` — every mon can turn up, whatever channel it lives in (level and rarity still count)\n"
+    "• `shiny 30` — shinies 1 in 30 · `every 5-10` — its own pace, one mon every 5–10 min · "
+    "`window 10` — each stays 10 min\n"
+    "`!event channel #mongo-events` sets the events channel, so you can leave the #channel out. "
+    "`!event list` · `!event stop` · `!event stop 3`\n"
+    "e.g. `!event 6h migration every 5-10 shiny 30 window 10 \"The Great Winter Migration\"`"
+)
+
+
+def parse_duration(word):
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)(h|hr|hrs|hours?|m|min|mins|minutes?)?", word.lower())
+    if not m:
+        return None
+    n = float(m.group(1))
+    return n * 60 if (m.group(2) or "").startswith("h") else n
+
+
 async def cmd_event(message, rest):
     rest = (rest or "").strip()
     low = rest.lower()
+    if low in ("help", "?"):
+        await message.channel.send(EVENT_HELP, allowed_mentions=NONE_MENTIONS)
+        return
     if not rest or low == "list":
         evs = active_events()
         if not evs:
-            await message.channel.send("No events running.", allowed_mentions=NONE_MENTIONS)
+            await message.channel.send("No events running. (`!event help` for how.)", allowed_mentions=NONE_MENTIONS)
             return
         lines = []
         for e in evs:
             where = f"<#{e['channel_id']}>" if e["channel_id"] else "everywhere"
             mins = max(1, int((e["ends_at"] - time.time()) / 60))
-            lines.append(f"#{e['id']} · {where} · ×{e['mult']:g}{' · ' + e['filter'] if e['filter'] else ''} · {mins} min left")
-        await message.channel.send("\n".join(lines), allowed_mentions=NONE_MENTIONS)
+            title = f"**{e['name']}** · " if e["name"] else ""
+            mods = event_summary(e)
+            rest_ = " · 🌙 resting" if e["paused"] else ""
+            lines.append(f"#{e['id']} · {title}{where} · ends <t:{int(e['ends_at'])}:R> ({mins} min){rest_}"
+                         + (("\n   " + " · ".join(mods)) if mods else ""))
+        await message.channel.send("\n".join(lines)[:2000], allowed_mentions=NONE_MENTIONS)
         return
     if low.startswith("stop"):
         arg = low[4:].strip()
         if arg.isdigit():
-            ex("UPDATE events SET ends_at=? WHERE id=?", (time.time() - 1, int(arg)))
+            ex("UPDATE events SET ends_at=? WHERE id=? AND ends_at>?", (time.time() - 1, int(arg), time.time()))
         else:
             ex("UPDATE events SET ends_at=? WHERE ends_at>?", (time.time() - 1, time.time()))
-        await message.channel.send("Event over. Back to normal.", allowed_mentions=NONE_MENTIONS)
+        await message.channel.send("Event over. Back to normal (the report follows in a moment).",
+                                   allowed_mentions=NONE_MENTIONS)
         return
+    if low.startswith("channel"):
+        ids, unknown, without = channel_refs(rest[7:], _msg_guild(message))
+        if unknown:
+            await message.channel.send(_cant_find(unknown), allowed_mentions=NONE_MENTIONS)
+            return
+        if ids:
+            set_setting("events_channel", str(ids[0]))
+            await message.channel.send(f"🎪 <#{ids[0]}> is the events channel. Events with no channel named go there.",
+                                       allowed_mentions=NONE_MENTIONS)
+        elif without.strip().lower() in ("off", "none", "clear"):
+            set_setting("events_channel", "")
+            await message.channel.send("No events channel any more.", allowed_mentions=NONE_MENTIONS)
+        else:
+            cur = events_channel()
+            await message.channel.send(f"The events channel is <#{cur}>." if cur else
+                                       "No events channel yet: `!event channel #mongo-events`.",
+                                       allowed_mentions=NONE_MENTIONS)
+        return
+    name = ""
+    mq = re.search(r"[\"“”]([^\"“”]{1,80})[\"“”]", rest)
+    if mq:
+        name = mq.group(1).strip()
+        rest = (rest[:mq.start()] + " " + rest[mq.end():]).strip()
     ids, unknown, without = channel_refs(rest, _msg_guild(message))
     if unknown:
         await message.channel.send(_cant_find(unknown), allowed_mentions=NONE_MENTIONS)
         return
     words = without.split()
-    minutes, mult, flt, everywhere = None, 3.0, "", False
-    leftovers = []
-    for w in words:
-        wl = w.lower()
+    minutes, mult, flt, everywhere = None, None, "", False
+    migrate, boost, shiny_odds, every, window = 0, "", 0, (0.0, 0.0), 0.0
+    leftovers, problems = [], []
+    i = 0
+    while i < len(words):
+        wl = words[i].lower().strip(",;")
+        nxt = words[i + 1].lower().strip(",;") if i + 1 < len(words) else ""
         if wl in ("all", "everywhere"):
             everywhere = True
         elif re.fullmatch(r"x\d+(\.\d+)?", wl):
             mult = max(1.0, min(20.0, float(wl[1:])))
-        elif wl.isdigit() and minutes is None:
-            minutes = max(1, min(24 * 60, int(wl)))
+        elif wl in ("migration", "migrate", "migrating"):
+            migrate = 1
+        elif wl == "shiny":
+            mm = re.fullmatch(r"(?:1/|1in)?(\d+)", nxt.replace(" ", ""))
+            if mm and int(mm.group(1)) >= 2:
+                shiny_odds, i = min(10000, int(mm.group(1))), i + 1
+            else:
+                problems.append("`shiny` needs odds, like `shiny 30` for 1 in 30.")
+        elif wl == "every":
+            mm = re.fullmatch(r"(\d+(?:\.\d+)?)(?:-(\d+(?:\.\d+)?))?(?:m|min|mins)?", nxt)
+            if mm:
+                lo = float(mm.group(1))
+                hi = float(mm.group(2) or lo)
+                lo, hi = max(1.0, min(lo, hi)), min(24 * 60.0, max(lo, hi))
+                every, i = (lo, hi), i + 1
+            else:
+                problems.append("`every` needs minutes, like `every 5-10`.")
+        elif wl == "window":
+            d = parse_duration(nxt) if nxt else None
+            if d:
+                window, i = max(1.0, min(24 * 60.0, d)), i + 1
+            else:
+                problems.append("`window` needs minutes, like `window 10`.")
+        elif wl == "outbreak":
+            j = i + 1
+            if nxt in TYPES:
+                boost, i = nxt, i + 1
+            else:
+                # the mon's name may be more than one word: take the longest run that names a mon
+                found = None
+                for k in range(len(words), j, -1):
+                    cand = find_mon(" ".join(words[j:k]))
+                    if cand:
+                        found, i = cand, k - 1
+                        break
+                if found:
+                    boost = found["name"]
+                else:
+                    problems.append("`outbreak` needs a type or a mon, like `outbreak charm`.")
+        elif minutes is None and parse_duration(wl) is not None:
+            minutes = max(1, min(48 * 60, int(round(parse_duration(wl)))))
         elif wl in TYPES:
             flt = wl
         else:
-            leftovers.append(w)
+            leftovers.append(words[i])
+        i += 1
     if leftovers and not flt:
         mon = find_mon(" ".join(leftovers))
         if mon:
             flt = mon["name"]
+        else:
+            problems.append(f"I don't know “{' '.join(leftovers)}”. (`!event help`)")
+    if not ids and not everywhere and events_channel():
+        ids = [events_channel()]
+    if every[1] and everywhere and not ids:
+        problems.append("`every` needs a channel (or an events channel): the whole server already has its own timer.")
     if minutes is None or (not ids and not everywhere):
-        await message.channel.send("Try: `!event #general 60 x3 charm` or `!event all 30 x2`.", allowed_mentions=NONE_MENTIONS)
+        problems.append("Say how long and where: `!event #general 60 x3 charm`, `!event all 30 x2`, "
+                        "or set `!event channel #mongo-events` first.")
+    if problems:
+        await message.channel.send("\n".join(dict.fromkeys(problems)) + "\n(`!event help` for everything.)",
+                                   allowed_mentions=NONE_MENTIONS)
         return
+    if mult is None:
+        mult = 1.0 if every[1] else 3.0          # a paced event sets its own speed
     targets = ids or [None]
-    ends = time.time() + minutes * 60
+    now = time.time()
+    ends = now + minutes * 60
     for cid in targets:
-        ex("INSERT INTO events(channel_id,ends_at,mult,filter,created_by,created_at) VALUES(?,?,?,?,?,?)",
-           (cid, ends, mult, flt, message.author.id, time.time()))
+        ex("INSERT INTO events(channel_id,ends_at,mult,filter,created_by,created_at,name,shiny_odds,migrate,boost,"
+           "every_lo,every_hi,window,next_at,home) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+           (cid, ends, mult, flt, message.author.id, now, name, shiny_odds, migrate, boost,
+            every[0], every[1], window, now + random.uniform(30, 90), message.channel.id))
     here = _guild_of(message.channel)
     affected = ids or [c for c in spawn_channel_ids() if _guild_of(_channel(c)) == here]
-    for cid in affected:
-        if cid not in active_spawns:
-            schedule_next(cid, soon=True)
+    if not every[1]:
+        for cid in affected:
+            if cid not in active_spawns:
+                schedule_next(cid, soon=True)
     where = " ".join(f"<#{c}>" for c in ids) if ids else "everywhere"
-    what = f" — {flt} only" if flt else ""
-    await message.channel.send(f"🌩️ **Event!** For the next {minutes} min, mons spawn ×{mult:g} {where}{what}.",
-                               allowed_mentions=NONE_MENTIONS)
-
+    ev = q1("SELECT * FROM events ORDER BY id DESC LIMIT 1")
+    mods = event_summary(ev)
+    title = f"🌌 **{name}** has begun!" if name else "🌩️ **Event!**"
+    span = f"{minutes / 60:g} h" if minutes >= 60 and minutes % 30 == 0 else f"{minutes} min"
+    text = (f"{title} {where} for {span}, until <t:{int(ends)}:t> (ends <t:{int(ends)}:R>)."
+            + (("\n" + "\n".join(mods)) if mods else ""))
+    await message.channel.send(text[:2000], allowed_mentions=NONE_MENTIONS)
+    for cid in ids:
+        if cid != message.channel.id and _channel(cid) is not None:
+            try:
+                await _channel(cid).send(text[:2000], allowed_mentions=NONE_MENTIONS)
+            except Exception as e:
+                log.warning("event announcement failed in %s: %s", cid, e)
 
 async def cmd_channels(message, rest):
     rest = (rest or "").strip()
@@ -2664,6 +2963,10 @@ async def on_message(message):
     channel_id = getattr(message.channel, "id", None)
     if channel_id is not None:
         last_activity[channel_id] = time.time()
+        try:
+            wake_paused_event(channel_id)
+        except Exception as e:
+            log.warning("couldn't wake the event: %s", e)
     try:
         # 1) a go at the mon in this channel?
         sp = active_spawns.get(channel_id)
@@ -2699,7 +3002,7 @@ def main():
         log.warning("saves: %s — not on a /data volume, so they'll reset on redeploy", DATA_DIR)
     if not MASTER_IDS:
         log.warning("MASTER_IDS isn't set — nobody holds the Mon Master key yet.")
-    log.info("BUILD mongo-10b (!wild debug · evolution loop guard · home mons x3 · mythic rarity · evolves_into pre-evolutions · 4-stage lines · 'any' mons roam every channel a mon has spawned in · one spawn timer per server, longest-waiting channel first · 30-min catch window · no spawn within %d msgs of MON GO · catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", SPAWN_GAP_MESSAGES, int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
+    log.info("BUILD mongo-11 (events: channel · migration · outbreak · shiny odds · own pace · rest when ignored · report · !wild debug · evolution loop guard · home mons x3 · mythic rarity · evolves_into pre-evolutions · 4-stage lines · 'any' mons roam every channel a mon has spawned in · one spawn timer per server, longest-waiting channel first · 30-min catch window · no spawn within %d msgs of MON GO · catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", SPAWN_GAP_MESSAGES, int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
     client.run(TOKEN, log_handler=None)
 
 
