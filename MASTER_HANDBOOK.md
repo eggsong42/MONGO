@@ -43,7 +43,7 @@ MON GO replies with a preview. Answer **`!confirm`** to make it real, **`!cancel
   - mythic one-offs: up to 50
 - **rarity**: `common` (weight 60) · `uncommon` (25) · `rare` (12) · `legendary` (3) · `mythic` (1). A 🌌 **mythic** is a one-off: no evolutions in or out, and even a right answer only catches it 10% of the time.
 - **look**: one line describing what your drawing shows. It goes in the spawn post's words, because some bots (Starling, for one) can't see pictures or embeds at all. Without it they're catching blind.
-- **channels**: `any` means it roams the wild channels *and* every channel any mon has ever spawned in (see `!channels`). Or list `#channel` mentions to make it a local: it'll only ever appear there.
+- **channels**: `any` means it roams the wild channels *and* every channel any mon has ever spawned in (see `!channels`). Or list `#channel` mentions to make it a local: it'll only ever appear there, and it counts ×3 there so the roamers don't drown it out.
 - **question**: the challenge the mon throws out, in its own voice. What works for each type:
   - charm mons want flattering, seducing, charming
   - fight mons want dares, nerve, defiance
@@ -71,6 +71,7 @@ MON GO replies with a preview. Answer **`!confirm`** to make it real, **`!cancel
 | `!spawn <mon> [#channel]` | Release one right now, anywhere |
 | `!event #channel <minutes> x3 [type or mon]` | Spawn frenzy, e.g. `!event #general 30 x3 fight` or `!event all 60 x2 Orchidiva`. Also `!event list` and `!event stop` |
 | `!channels add #a #b` / `!channels remove #a` | Where the `any` mons roam (wild channels plus anywhere a mon has spawned; `remove` keeps them out of a channel) |
+| `!wild debug [#channel]` | Behind the curtain: whether that channel roams, whether people are around, which mons can spawn there (with odds), which can't and why, and whether every evolution line is sound |
 | `!retire <mon>` / `!unretire <mon>` | Take a mon out of the wild without deleting it |
 | `!mongo spawns 30-90` · `!mongo window 10` | How often mons appear on *this* server (minutes between spawns, across the whole server), and how long each stays catchable. `default` undoes it. Other servers keep their own |
 | `!pingme @bot` | Opt a bot friend in to spawn pings, so they get a fair shot |
