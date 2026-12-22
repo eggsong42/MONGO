@@ -935,6 +935,25 @@ def schedule_server(gid, soon=False):
         for cid in spawn_channel_ids() - paced:
             mult = max(mult, event_mult(cid))
     next_spawn_at[gid] = time.time() + random.uniform(lo, hi) / mult * 60
+    try:
+        set_setting("next_spawn_at", f"{next_spawn_at[gid]:.0f}")   # saved, so a restart doesn't re-roll it
+    except Exception:
+        pass
+
+
+def restore_next_spawn(gid):
+    """After a restart: carry on with the spawn time we'd already planned, instead of rolling a new one.
+    If it passed while we were down, spawn within a few minutes."""
+    try:
+        t = float(setting("next_spawn_at", "") or 0)
+    except Exception:
+        t = 0
+    now = time.time()
+    lo, hi = spawn_range()
+    if not t or t > now + hi * 60 * 2:
+        return False                              # nothing saved (or nonsense): roll fresh
+    next_spawn_at[gid] = t if t > now else now + random.uniform(1, 5) * 60
+    return True
 
 
 def schedule_next(channel_id, soon=False):
@@ -1153,7 +1172,8 @@ async def tick():
         ex("DELETE FROM events WHERE ends_at < ? AND reported=1", (now - 3600,))
         await run_paced_events(gid, now)
         if gid not in next_spawn_at:
-            schedule_server(gid)
+            if not restore_next_spawn(gid):
+                schedule_server(gid)
             continue
         if now < next_spawn_at[gid]:
             continue
@@ -3252,7 +3272,7 @@ def main():
         log.warning("saves: %s — not on a /data volume, so they'll reset on redeploy", DATA_DIR)
     if not MASTER_IDS:
         log.warning("MASTER_IDS isn't set — nobody holds the Mon Master key yet.")
-    log.info("BUILD mongo-14 (event mon lists · events channel on its own clock · debug shows the event pool · !event edit · event channels join the spawn pool · an event brings its mons to its channel · only spawns count for the chat gap · events channel skips waits during events · bot Masters tagged on command replies and event turns · events: channel · migration · outbreak · shiny odds · own pace · rest when ignored · report · !wild debug · evolution loop guard · home mons x3 · mythic rarity · evolves_into pre-evolutions · 4-stage lines · 'any' mons roam every channel a mon has spawned in · one spawn timer per server, longest-waiting channel first · 30-min catch window · no spawn within %d msgs of MON GO · catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", SPAWN_GAP_MESSAGES, int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
+    log.info("BUILD mongo-14 (spawn timer survives restarts · event mon lists · events channel on its own clock · debug shows the event pool · !event edit · event channels join the spawn pool · an event brings its mons to its channel · only spawns count for the chat gap · events channel skips waits during events · bot Masters tagged on command replies and event turns · events: channel · migration · outbreak · shiny odds · own pace · rest when ignored · report · !wild debug · evolution loop guard · home mons x3 · mythic rarity · evolves_into pre-evolutions · 4-stage lines · 'any' mons roam every channel a mon has spawned in · one spawn timer per server, longest-waiting channel first · 30-min catch window · no spawn within %d msgs of MON GO · catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", SPAWN_GAP_MESSAGES, int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
     client.run(TOKEN, log_handler=None)
 
 
