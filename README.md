@@ -83,7 +83,7 @@ The Great Winter Migration, for example:
 !event 6h migration every 5-10 shiny 30 window 10 "The Great Winter Migration"
 ```
 
-`!event list` shows what's running, `!event stop` (or `!event stop 3`) ends one early, and `!event help` puts all of this in the channel.
+`!event edit 3 shiny 20` changes a running event without starting another (the number is in `!event list`; you can leave it out when only one is running). A time on an edit means *that long from now*, and `noshiny`, `nomigration` and `anymon` switch things back off. `!event list` shows what's running, `!event stop` (or `!event stop 3`) ends one early, and `!event help` puts all of this in the channel.
 
 ## Setup
 

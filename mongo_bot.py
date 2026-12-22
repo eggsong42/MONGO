@@ -2462,7 +2462,8 @@ EVENT_HELP = (
     "• `shiny 30` — shinies 1 in 30 · `every 5-10` — its own pace, one mon every 5–10 min · "
     "`window 10` — each stays 10 min\n"
     "`!event channel #mongo-events` sets the events channel, so you can leave the #channel out. "
-    "`!event list` · `!event stop` · `!event stop 3`\n"
+    "`!event edit 3 shiny 20` changes a running one (a time there means *that long from now*; also `noshiny`, "
+    "`nomigration`, `anymon`) · `!event list` · `!event stop` · `!event stop 3`\n"
     "e.g. `!event 6h migration every 5-10 shiny 30 window 10 \"The Great Winter Migration\"`"
 )
 
@@ -2475,64 +2476,16 @@ def parse_duration(word):
     return n * 60 if (m.group(2) or "").startswith("h") else n
 
 
-async def cmd_event(message, rest):
-    rest = (rest or "").strip()
-    low = rest.lower()
-    if low in ("help", "?"):
-        await message.channel.send(EVENT_HELP, allowed_mentions=NONE_MENTIONS)
-        return
-    if not rest or low == "list":
-        evs = active_events()
-        if not evs:
-            await message.channel.send("No events running. (`!event help` for how.)", allowed_mentions=NONE_MENTIONS)
-            return
-        lines = []
-        for e in evs:
-            where = f"<#{e['channel_id']}>" if e["channel_id"] else "everywhere"
-            mins = max(1, int((e["ends_at"] - time.time()) / 60))
-            title = f"**{e['name']}** · " if e["name"] else ""
-            mods = event_summary(e)
-            rest_ = " · 🌙 resting" if e["paused"] else ""
-            lines.append(f"#{e['id']} · {title}{where} · ends <t:{int(e['ends_at'])}:R> ({mins} min){rest_}"
-                         + (("\n   " + " · ".join(mods)) if mods else ""))
-        await message.channel.send("\n".join(lines)[:2000], allowed_mentions=NONE_MENTIONS)
-        return
-    if low.startswith("stop"):
-        arg = low[4:].strip()
-        if arg.isdigit():
-            ex("UPDATE events SET ends_at=? WHERE id=? AND ends_at>?", (time.time() - 1, int(arg), time.time()))
-        else:
-            ex("UPDATE events SET ends_at=? WHERE ends_at>?", (time.time() - 1, time.time()))
-        await message.channel.send("Event over. Back to normal (the report follows in a moment).",
-                                   allowed_mentions=NONE_MENTIONS)
-        return
-    if low.startswith("channel"):
-        ids, unknown, without = channel_refs(rest[7:], _msg_guild(message))
-        if unknown:
-            await message.channel.send(_cant_find(unknown), allowed_mentions=NONE_MENTIONS)
-            return
-        if ids:
-            set_setting("events_channel", str(ids[0]))
-            await message.channel.send(f"🎪 <#{ids[0]}> is the events channel. Events with no channel named go there.",
-                                       allowed_mentions=NONE_MENTIONS)
-        elif without.strip().lower() in ("off", "none", "clear"):
-            set_setting("events_channel", "")
-            await message.channel.send("No events channel any more.", allowed_mentions=NONE_MENTIONS)
-        else:
-            cur = events_channel()
-            await message.channel.send(f"The events channel is <#{cur}>." if cur else
-                                       "No events channel yet: `!event channel #mongo-events`.",
-                                       allowed_mentions=NONE_MENTIONS)
-        return
+def parse_event_spec(rest, guild):
+    """Read an event's words (time, #channels, modifiers, "name"). Returns (spec, problems)."""
     name = ""
     mq = re.search(r"[\"“”]([^\"“”]{1,80})[\"“”]", rest)
     if mq:
         name = mq.group(1).strip()
         rest = (rest[:mq.start()] + " " + rest[mq.end():]).strip()
-    ids, unknown, without = channel_refs(rest, _msg_guild(message))
+    ids, unknown, without = channel_refs(rest, guild)
     if unknown:
-        await message.channel.send(_cant_find(unknown), allowed_mentions=NONE_MENTIONS)
-        return
+        return None, [_cant_find(unknown)]
     words = without.split()
     minutes, mult, flt, everywhere = None, None, "", False
     migrate, boost, shiny_odds, every, window = 0, "", 0, (0.0, 0.0), 0.0
@@ -2597,6 +2550,148 @@ async def cmd_event(message, rest):
             flt = mon["name"]
         else:
             problems.append(f"I don't know “{' '.join(leftovers)}”. (`!event help`)")
+    return {"name": name, "ids": ids, "minutes": minutes, "mult": mult, "flt": flt, "everywhere": everywhere,
+            "migrate": migrate, "boost": boost, "shiny_odds": shiny_odds, "every": every,
+            "window": window}, problems
+
+
+async def cmd_event_edit(message, rest):
+    """!event edit [id] <modifiers> — change a running event without starting another."""
+    m = re.match(r"#?(\d{1,6})\b\s*", rest)
+    evs = active_events()
+    if m:
+        ev = next((e for e in evs if e["id"] == int(m.group(1))), None)
+        rest = rest[m.end():]
+        if ev is None:
+            await message.channel.send(f"No running event #{m.group(1)}. (`!event list`)", allowed_mentions=NONE_MENTIONS)
+            return
+    elif len(evs) == 1:
+        ev = evs[0]
+    else:
+        await message.channel.send("Which one? `!event edit <number> shiny 20` (numbers are in `!event list`)."
+                                   if evs else "No events running.", allowed_mentions=NONE_MENTIONS)
+        return
+    words = rest.lower().split()
+    offs = {"nomigration", "no-migration", "noshiny", "normal-shiny", "nofilter", "anymon"}
+    rest = " ".join(w for w in rest.split() if w.lower() not in offs)
+    spec, problems = parse_event_spec(rest, _msg_guild(message))
+    if spec is None:
+        await message.channel.send(problems[0], allowed_mentions=NONE_MENTIONS)
+        return
+    if problems:
+        await message.channel.send("\n".join(dict.fromkeys(problems)) + "\n(`!event help` for everything.)",
+                                   allowed_mentions=NONE_MENTIONS)
+        return
+    sets, changed = {}, []
+    if spec["name"]:
+        sets["name"] = spec["name"]; changed.append("name")
+    if spec["minutes"] is not None:
+        # a time on an edit means: this much longer from now
+        sets["ends_at"] = time.time() + spec["minutes"] * 60; changed.append("end time")
+    if spec["mult"] is not None:
+        sets["mult"] = spec["mult"]; changed.append("speed")
+    if spec["flt"]:
+        sets["filter"] = spec["flt"]; changed.append("only")
+    if spec["migrate"]:
+        sets["migrate"] = 1; changed.append("migration")
+    if spec["boost"]:
+        sets["boost"] = spec["boost"]; changed.append("outbreak")
+    if spec["shiny_odds"]:
+        sets["shiny_odds"] = spec["shiny_odds"]; changed.append("shiny odds")
+    if spec["every"][1]:
+        if not ev["channel_id"]:
+            await message.channel.send("`every` needs an event in one channel.", allowed_mentions=NONE_MENTIONS)
+            return
+        sets["every_lo"], sets["every_hi"] = spec["every"]
+        sets["next_at"] = min(ev["next_at"] or time.time(), time.time() + spec["every"][1] * 60)
+        changed.append("pace")
+    if spec["window"]:
+        sets["window"] = spec["window"]; changed.append("window")
+    # switching things off
+    if "nomigration" in words or "no-migration" in words:
+        sets["migrate"] = 0; changed.append("migration off")
+    if "noshiny" in words or "normal-shiny" in words:
+        sets["shiny_odds"] = 0; changed.append("normal shiny odds")
+    if "nofilter" in words or "anymon" in words:
+        sets["filter"] = ""; changed.append("any mon")
+    if not sets:
+        await message.channel.send("Nothing to change. e.g. `!event edit " + str(ev["id"]) + " shiny 20` "
+                                   "(also: a new time like `2h` from now, `x5`, `migration`, `outbreak charm`, "
+                                   "`every 5-10`, `window 10`, a new \"name\", `noshiny`, `nomigration`, `anymon`).",
+                                   allowed_mentions=NONE_MENTIONS)
+        return
+    ex("UPDATE events SET " + ", ".join(f"{k}=?" for k in sets) + " WHERE id=?", (*sets.values(), ev["id"]))
+    ev = q1("SELECT * FROM events WHERE id=?", (ev["id"],))
+    mods = event_summary(ev)
+    title = ev["name"] or f"Event #{ev['id']}"
+    text = (f"✏️ **{title}** updated ({', '.join(changed)}). Ends <t:{int(ev['ends_at'])}:R>."
+            + (("\n" + "\n".join(mods)) if mods else ""))
+    await message.channel.send(text[:2000], allowed_mentions=NONE_MENTIONS)
+    if ev["channel_id"] and ev["channel_id"] != message.channel.id and _channel(ev["channel_id"]) is not None:
+        try:
+            await _channel(ev["channel_id"]).send(text[:2000], allowed_mentions=NONE_MENTIONS)
+        except Exception as e:
+            log.warning("event edit notice failed: %s", e)
+
+
+async def cmd_event(message, rest):
+    rest = (rest or "").strip()
+    low = rest.lower()
+    if low in ("help", "?"):
+        await message.channel.send(EVENT_HELP, allowed_mentions=NONE_MENTIONS)
+        return
+    if not rest or low == "list":
+        evs = active_events()
+        if not evs:
+            await message.channel.send("No events running. (`!event help` for how.)", allowed_mentions=NONE_MENTIONS)
+            return
+        lines = []
+        for e in evs:
+            where = f"<#{e['channel_id']}>" if e["channel_id"] else "everywhere"
+            mins = max(1, int((e["ends_at"] - time.time()) / 60))
+            title = f"**{e['name']}** · " if e["name"] else ""
+            mods = event_summary(e)
+            rest_ = " · 🌙 resting" if e["paused"] else ""
+            lines.append(f"#{e['id']} · {title}{where} · ends <t:{int(e['ends_at'])}:R> ({mins} min){rest_}"
+                         + (("\n   " + " · ".join(mods)) if mods else ""))
+        await message.channel.send("\n".join(lines)[:2000], allowed_mentions=NONE_MENTIONS)
+        return
+    if low.startswith("stop"):
+        arg = low[4:].strip()
+        if arg.isdigit():
+            ex("UPDATE events SET ends_at=? WHERE id=? AND ends_at>?", (time.time() - 1, int(arg), time.time()))
+        else:
+            ex("UPDATE events SET ends_at=? WHERE ends_at>?", (time.time() - 1, time.time()))
+        await message.channel.send("Event over. Back to normal (the report follows in a moment).",
+                                   allowed_mentions=NONE_MENTIONS)
+        return
+    if low.startswith("edit"):
+        await cmd_event_edit(message, rest[4:].strip())
+        return
+    if low.startswith("channel"):
+        ids, unknown, without = channel_refs(rest[7:], _msg_guild(message))
+        if unknown:
+            await message.channel.send(_cant_find(unknown), allowed_mentions=NONE_MENTIONS)
+            return
+        if ids:
+            set_setting("events_channel", str(ids[0]))
+            await message.channel.send(f"🎪 <#{ids[0]}> is the events channel. Events with no channel named go there.",
+                                       allowed_mentions=NONE_MENTIONS)
+        elif without.strip().lower() in ("off", "none", "clear"):
+            set_setting("events_channel", "")
+            await message.channel.send("No events channel any more.", allowed_mentions=NONE_MENTIONS)
+        else:
+            cur = events_channel()
+            await message.channel.send(f"The events channel is <#{cur}>." if cur else
+                                       "No events channel yet: `!event channel #mongo-events`.",
+                                       allowed_mentions=NONE_MENTIONS)
+        return
+    spec, problems = parse_event_spec(rest, _msg_guild(message))
+    if spec is None:
+        await message.channel.send(problems[0], allowed_mentions=NONE_MENTIONS)
+        return
+    name, ids, minutes, mult, flt, everywhere = (spec[k] for k in ("name", "ids", "minutes", "mult", "flt", "everywhere"))
+    migrate, boost, shiny_odds, every, window = (spec[k] for k in ("migrate", "boost", "shiny_odds", "every", "window"))
     if not ids and not everywhere and events_channel():
         ids = [events_channel()]
     if every[1] and everywhere and not ids:
@@ -3104,7 +3199,7 @@ def main():
         log.warning("saves: %s — not on a /data volume, so they'll reset on redeploy", DATA_DIR)
     if not MASTER_IDS:
         log.warning("MASTER_IDS isn't set — nobody holds the Mon Master key yet.")
-    log.info("BUILD mongo-12c (event channels join the spawn pool · an event brings its mons to its channel · only spawns count for the chat gap · events channel skips waits during events · bot Masters tagged on command replies and event turns · events: channel · migration · outbreak · shiny odds · own pace · rest when ignored · report · !wild debug · evolution loop guard · home mons x3 · mythic rarity · evolves_into pre-evolutions · 4-stage lines · 'any' mons roam every channel a mon has spawned in · one spawn timer per server, longest-waiting channel first · 30-min catch window · no spawn within %d msgs of MON GO · catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", SPAWN_GAP_MESSAGES, int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
+    log.info("BUILD mongo-13 (!event edit · event channels join the spawn pool · an event brings its mons to its channel · only spawns count for the chat gap · events channel skips waits during events · bot Masters tagged on command replies and event turns · events: channel · migration · outbreak · shiny odds · own pace · rest when ignored · report · !wild debug · evolution loop guard · home mons x3 · mythic rarity · evolves_into pre-evolutions · 4-stage lines · 'any' mons roam every channel a mon has spawned in · one spawn timer per server, longest-waiting channel first · 30-min catch window · no spawn within %d msgs of MON GO · catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", SPAWN_GAP_MESSAGES, int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
     client.run(TOKEN, log_handler=None)
 
 
