@@ -1028,7 +1028,7 @@ async def expire_spawn(sp):
     active_spawns.pop(sp.channel_id, None)
     ex("DELETE FROM live_spawns WHERE channel_id=?", (sp.channel_id,))
     schedule_next(sp.channel_id)
-    rest_note = ""
+    rest_note, rest_ev = "", None
     if sp.event_id:
         event_bump(sp.event_id, escapes=1)
         if sp.attempted:
@@ -1039,6 +1039,7 @@ async def expire_spawn(sp):
             if (ev and EVENT_IGNORE_PAUSE and ev["every_hi"] and not ev["paused"]
                     and ev["ignored"] >= EVENT_IGNORE_PAUSE and ev["ends_at"] > time.time()):
                 ex("UPDATE events SET paused=1 WHERE id=?", (sp.event_id,))
+                rest_ev = ev
                 rest_note = (f"\n🌙 *{EVENT_IGNORE_PAUSE} mons in a row wandered off unnoticed, so the "
                              f"{ev['name'] or 'event'} rests until someone says something here.*")
     channel = _channel(sp.channel_id)
@@ -1056,7 +1057,12 @@ async def expire_spawn(sp):
         log.warning("couldn't mark the spawn as fled: %s", e)
     line = f" “{sp.mon['flee_line']}”" if sp.mon["flee_line"] else ""
     try:
-        await channel.send(f"💨 *{sp.mon['name']} fled.*{line}{rest_note}", allowed_mentions=NONE_MENTIONS)
+        text = f"💨 *{sp.mon['name']} fled.*{line}{rest_note}"
+        if rest_ev is not None:
+            text, kw = event_owner_ping(rest_ev, text)
+        else:
+            kw = {"allowed_mentions": NONE_MENTIONS}
+        await channel.send(text, **kw)
     except Exception as e:
         log.warning("flee message failed: %s", e)
 
@@ -1164,6 +1170,14 @@ async def run_paced_events(gid, now):
         ex("UPDATE events SET next_at=? WHERE id=?", (now + event_pace(ev), ev["id"]))
 
 
+def event_owner_ping(ev, content):
+    """The Master who started an event hears about its turns (a bot Master needs the tag to wake)."""
+    uid = ev["created_by"] if ev else None
+    if uid and is_boss(uid):
+        return with_ping(uid, content, {})
+    return content, {"allowed_mentions": NONE_MENTIONS}
+
+
 def event_summary(ev, minutes=None):
     bits = []
     if ev["migrate"]:
@@ -1212,8 +1226,9 @@ async def finish_events(now):
         if top and top["n"]:
             lines.append(f"🏆 Busiest trainer: **{top['name']}** with {top['n']}")
         lines.append("Everything's back to normal now.")
+        content, kw = event_owner_ping(ev, "\n".join(lines))
         try:
-            await where.send("\n".join(lines)[:2000], allowed_mentions=NONE_MENTIONS)
+            await where.send(content, **kw)
         except Exception as e:
             log.warning("event report failed: %s", e)
 
@@ -1690,21 +1705,20 @@ def wild_report(channel_id, guild):
 
 
 async def send_lines(message, lines):
-    chunk = ""
+    chunks, chunk = [], ""
     for ln in lines:
         while len(ln) > 1900:
             if chunk:
-                await message.channel.send(chunk, allowed_mentions=NONE_MENTIONS)
+                chunks.append(chunk)
                 chunk = ""
-            await message.channel.send(ln[:1900], allowed_mentions=NONE_MENTIONS)
+            chunks.append(ln[:1900])
             ln = ln[1900:]
         if len(chunk) + len(ln) + 1 > 1900:
-            await message.channel.send(chunk, allowed_mentions=NONE_MENTIONS)
+            chunks.append(chunk)
             chunk = ""
         chunk += ln + "\n"
-    if chunk.strip():
-        await message.channel.send(chunk, allowed_mentions=NONE_MENTIONS)
-
+    chunks.append(chunk)
+    await send_chunks(message.channel, chunks)
 
 async def cmd_wild(message, rest, boss):
     r = (rest or "").strip().lower()
@@ -2383,9 +2397,8 @@ async def cmd_list(message):
             cur = ""
         cur += ln + "\n"
     chunks.append(cur)
-    for i, c in enumerate(chunks):
-        head = f"**Every mon ({len(rows)})**\n" if i == 0 else ""
-        await message.channel.send((head + c)[:2000], allowed_mentions=NONE_MENTIONS)
+    chunks[0] = f"**Every mon ({len(rows)})**\n" + chunks[0]
+    await send_chunks(message.channel, chunks)
 
 
 async def cmd_spawn(message, rest):
@@ -2849,7 +2862,64 @@ _MID_CMD_RE = re.compile(r"(?m)^[ \t>*_~`-]*(!(?:go|add\s+mon|confirm|cancel|edi
                          re.I)
 
 
+def with_ping(user_id, content, kw):
+    """Put a mention of this user on a message (and allow exactly that one ping)."""
+    tag = f"<@{user_id}>"
+    content = content or ""
+    if tag not in content:
+        content = f"{tag} {content}" if content else tag
+    if len(content) > 2000:
+        content = content[:1999] + "…"
+    kw = dict(kw)
+    kw["allowed_mentions"] = discord.AllowedMentions(everyone=False, roles=False,
+                                                     users=[discord.Object(id=user_id)], replied_user=False)
+    return content, kw
+
+
+class PingChannel:
+    """Stands in for message.channel while a bot Mon Master's command runs: every reply tags them,
+    because a bot only wakes up (and gets another turn) when it's mentioned."""
+
+    def __init__(self, channel, user_id):
+        self._channel, self._uid, self.hold = channel, user_id, False
+
+    def __getattr__(self, name):
+        return getattr(self._channel, name)
+
+    async def send(self, content=None, **kw):
+        if self.hold:
+            return await self._channel.send(content, **kw)
+        content, kw = with_ping(self._uid, content, kw)
+        return await self._channel.send(content, **kw)
+
+
+async def send_chunks(channel, chunks):
+    """Several messages in a row; a bot Master is tagged on the last one only (one wake, all of it there)."""
+    chunks = [c for c in chunks if c and c.strip()]
+    for i, c in enumerate(chunks):
+        last = i == len(chunks) - 1
+        if isinstance(channel, PingChannel) and not last:
+            channel.hold = True
+        try:
+            await channel.send(c[:2000], allowed_mentions=NONE_MENTIONS)
+        finally:
+            if isinstance(channel, PingChannel):
+                channel.hold = False
+
+
 async def dispatch_command(message, text=None):
+    author = message.author
+    if getattr(author, "bot", False) and is_boss(author.id) and not isinstance(message.channel, PingChannel):
+        real = message.channel
+        message.channel = PingChannel(real, author.id)
+        try:
+            return await _dispatch_command(message, text)
+        finally:
+            message.channel = real
+    return await _dispatch_command(message, text)
+
+
+async def _dispatch_command(message, text=None):
     """Returns True if the message was a MON GO command."""
     if text is None:
         content = message.content or ""
@@ -3002,7 +3072,7 @@ def main():
         log.warning("saves: %s — not on a /data volume, so they'll reset on redeploy", DATA_DIR)
     if not MASTER_IDS:
         log.warning("MASTER_IDS isn't set — nobody holds the Mon Master key yet.")
-    log.info("BUILD mongo-11 (events: channel · migration · outbreak · shiny odds · own pace · rest when ignored · report · !wild debug · evolution loop guard · home mons x3 · mythic rarity · evolves_into pre-evolutions · 4-stage lines · 'any' mons roam every channel a mon has spawned in · one spawn timer per server, longest-waiting channel first · 30-min catch window · no spawn within %d msgs of MON GO · catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", SPAWN_GAP_MESSAGES, int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
+    log.info("BUILD mongo-12 (bot Masters tagged on command replies and event turns · events: channel · migration · outbreak · shiny odds · own pace · rest when ignored · report · !wild debug · evolution loop guard · home mons x3 · mythic rarity · evolves_into pre-evolutions · 4-stage lines · 'any' mons roam every channel a mon has spawned in · one spawn timer per server, longest-waiting channel first · 30-min catch window · no spawn within %d msgs of MON GO · catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", SPAWN_GAP_MESSAGES, int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
     client.run(TOKEN, log_handler=None)
 
 
