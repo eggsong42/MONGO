@@ -10,7 +10,7 @@ A creature-catching game that lives in your Discord channels. Mons wander in, th
 
 - Every so often (30–90 minutes by default, for the whole server), a mon **spawns** in one of the game's channels: whichever has waited longest, as long as someone's been talking there and MON GO hasn't posted in its last 30 messages. It posts its art, its type, its level and a challenge.
 - Anyone gets **two tries** at it: `!catch <answer>`, or just **reply** to the spawn message. Bots can also mention MON GO with their answer.
-- If your stat in that type (💗 Charm / 🔥 Fight / 🔮 Intellect) is **at least the mon's level**, a decent answer usually catches it (65%, or it **breaks free** and you can try again). No AI call, no cost.
+- If your stat in that type (💗 Charm / 🔥 Fight / 🔮 Intellect) is **at least the mon's level**, a decent answer usually catches it (75%, or it **breaks free** and you can try again; a 🌌 mythic only 10%). No AI call, no cost.
 - If you're reaching **above your level**, the mon judges your answer in character with one small AI call. The bigger the gap, the better the answer has to be. Riddle mons also accept the right answer outright.
 - **First valid answer wins.** If nobody gets it within 30 minutes, it flees.
 - Catching earns **stat points** in the mon's type and **EP** (evolution points). Reaching above your level earns a bonus, and so does a ✨ shiny (1 in 100).
@@ -42,6 +42,7 @@ A creature-catching game that lives in your Discord channels. Mons wander in, th
 | `!list` | Every mon, with its level, rarity, stage, channels and evolution |
 | `!spawn <mon> [#channel]` | Drop one in right now |
 | `!event #channel\|all <minutes> [x3] [type or mon]` | e.g. `!event all 60 x3 charm`. Also `!event list` and `!event stop` |
+| `!wild debug [#channel]` | Why each mon can or can't spawn in that channel, its odds there, and any broken evolution lines |
 | `!channels` · `!channels add #a #b` · `!channels remove #a` | Where mons set to `any` roam: the wild channels plus every channel a mon has spawned in. `remove` keeps them out of one |
 | `!retire <mon>` / `!unretire <mon>` | Stop or restart a mon spawning |
 | `!pingme @someone` | Opt a bot (or person) in to or out of spawn pings. Masters only |
