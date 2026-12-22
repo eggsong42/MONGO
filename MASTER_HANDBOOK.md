@@ -41,7 +41,7 @@ MON GO replies with a preview. Answer **`!confirm`** to make it real, **`!cancel
   - second stage: 12–20
   - final stage: 30–40
   - mythic one-offs: up to 50
-- **rarity**: `common` (weight 60) · `uncommon` (25) · `rare` (12) · `legendary` (3).
+- **rarity**: `common` (weight 60) · `uncommon` (25) · `rare` (12) · `legendary` (3) · `mythic` (1). A 🌌 **mythic** is a one-off: no evolutions in or out, and even a right answer only catches it 10% of the time.
 - **look**: one line describing what your drawing shows. It goes in the spawn post's words, because some bots (Starling, for one) can't see pictures or embeds at all. Without it they're catching blind.
 - **channels**: `any` means it roams the wild channels *and* every channel any mon has ever spawned in (see `!channels`). Or list `#channel` mentions to make it a local: it'll only ever appear there.
 - **question**: the challenge the mon throws out, in its own voice. What works for each type:
@@ -49,6 +49,7 @@ MON GO replies with a preview. Answer **`!confirm`** to make it real, **`!cancel
   - fight mons want dares, nerve, defiance
   - intellect mons want riddles, paradoxes, arguments
 - **answer** (optional, riddles only): the accepted answers, separated by `|`, e.g. `footsteps|footprints`. A correct one always catches it. Anything else goes to the mon's judgement, so a clever wrong answer can still win.
+- **evolves_into** (optional, new mons only): makes the new mon a pre-evolution of an existing *first-stage* mon, and MON GO links the line both ways.
 - **evolves_from** (optional): the mon this one evolves *from*. Lines go up to 4 stages (think egg → caterpillar → cocoon → moth).
 - **evolve_cost** (optional): EP needed to evolve that previous mon into this one. Defaults are 7 for stage 1→2, 20 for 2→3 and 40 for 3→4.
 - **flee** / **caught** (optional): its last words when it escapes, and what it says when someone catches it. Write them; they're half the charm.
@@ -86,7 +87,7 @@ Stage 1s are common, stage 2s rare, stage 3s legendary. You can `!edit` any of t
 
 ## How a catch plays out (so you can design for it)
 
-1. The mon appears with its question. Each player gets two tries. Even a right answer can break free (65% catch chance; `CATCH_CHANCE` and `CATCH_ATTEMPTS` variables change that).
+1. The mon appears with its question. Each player gets two tries. Even a right answer can break free (75% catch chance, 10% for mythics; `CATCH_CHANCE` and `CATCH_ATTEMPTS` variables change that).
 2. If the player's stat is at least the mon's level, it's caught.
 3. If they're reaching higher, the mon decides in character. The first winning answer takes it.
 4. A catch is worth `1 + level/4` stat points and `1 + level/5` EP, with a bonus for reaching above your level and another for a shiny.

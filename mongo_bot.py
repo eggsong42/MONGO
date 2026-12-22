@@ -78,7 +78,9 @@ SPAWN_PING_ROLE_ID = int(os.getenv("SPAWN_PING_ROLE_ID", "0") or 0)
 # Who gets pinged when they catch something: "bots" (summons them for their little moment), "all", or "none"
 CATCH_PING = (os.getenv("CATCH_PING") or "bots").strip().lower()
 # A right answer (or a mon at/below your level) still has to stick: it rolls CATCH_CHANCE, else it breaks free.
-CATCH_CHANCE = max(0.0, min(1.0, _env_float("CATCH_CHANCE", 0.65)))
+CATCH_CHANCE = max(0.0, min(1.0, _env_float("CATCH_CHANCE", 0.75)))
+# Mythic mons: one-offs, no evolutions, and even a right answer only lands MYTHIC_CATCH_CHANCE of the time.
+MYTHIC_CATCH_CHANCE = max(0.0, min(1.0, _env_float("MYTHIC_CATCH_CHANCE", 0.10)))
 CATCH_ATTEMPTS = max(1, int(_env_float("CATCH_ATTEMPTS", 2)))      # tries each per mon
 
 def clean_key(raw):
@@ -105,8 +107,8 @@ JUDGE_MAX_TOKENS = int(_env_float("JUDGE_MAX_TOKENS", 1200))
 TYPES = ("charm", "fight", "intellect")
 TYPE_EMOJI = {"charm": "💗", "fight": "🔥", "intellect": "🔮"}
 TYPE_COLOR = {"charm": 0xF07AB8, "fight": 0x2F8A8F, "intellect": 0x9A8CC8}
-RARITIES = ("common", "uncommon", "rare", "legendary")
-RARITY_WEIGHT = {"common": 60, "uncommon": 25, "rare": 12, "legendary": 3}
+RARITIES = ("common", "uncommon", "rare", "legendary", "mythic")
+RARITY_WEIGHT = {"common": 60, "uncommon": 25, "rare": 12, "legendary": 3, "mythic": _env_float("MYTHIC_WEIGHT", 1)}
 
 # ── How strong the wild is ─────────────────────────────────────────────────
 # Warm-up: for the first WARMUP_DAYS on a server, only mons up to START_CAP spawn.
@@ -120,7 +122,7 @@ STRETCH = int(_env_float("STRETCH", 3))
 STRETCH_WEIGHT = _env_float("STRETCH_WEIGHT", 0.2)
 ACTIVE_DAYS = _env_float("ACTIVE_DAYS", 14)
 STAGE_WEIGHT = {1: 1.0, 2: _env_float("STAGE2_WEIGHT", 0.33), 3: _env_float("STAGE3_WEIGHT", 0.1), 4: _env_float("STAGE4_WEIGHT", 0.05)}
-RARITY_EMOJI = {"common": "⚪", "uncommon": "🟢", "rare": "🔷", "legendary": "🌟"}
+RARITY_EMOJI = {"common": "⚪", "uncommon": "🟢", "rare": "🔷", "legendary": "🌟", "mythic": "🌌"}
 MAX_LEVEL = 50
 MAX_STAGES = int(_env_float("MAX_STAGES", 4))   # egg → larva → pupa → adult
 SVG_MAX_BYTES = 2_000_000
@@ -1076,7 +1078,9 @@ async def handle_attempt(message, sp, answer):
         else:
             caught, line, source = await judge(mon, answer, stat, name)
         broke_free = False
-        if caught and source in ("auto", "riddle") and random.random() >= CATCH_CHANCE:
+        mythic = (mon["rarity"] or "") == "mythic"
+        chance = MYTHIC_CATCH_CHANCE if mythic else CATCH_CHANCE
+        if caught and (mythic or source in ("auto", "riddle")) and random.random() >= chance:
             caught, broke_free = False, True      # the right answer, but it wriggled loose
         if not caught:
             await _react(message, "💥" if broke_free else "❌")
@@ -1488,10 +1492,10 @@ GO_MENU = (
     "then `!confirm` to save or `!cancel`.\n"
     "```\n" + TEMPLATE + "\n```"
     "• **type**: charm / fight / intellect · **level**: 1–50 (players catch it free once their stat reaches this)\n"
-    "• **rarity**: common / uncommon / rare / legendary · **channels**: `any` (the wild channels) or #channel mentions\n"
+    "• **rarity**: common/uncommon/rare/legendary/mythic (lone, 10% catch) · **channels**: `any` (the wild channels) or #channel mentions\n"
     "• **look**: one line on what it looks like — bots that can't see pictures read this\n"
     "• **answer** (optional, for riddles): accepted answers, separated by `|`\n"
-    "• **evolves_from** (optional): the mon this evolves from · **evolve_cost**: EP to evolve that one into this\n"
+    "• **evolves_from**/**evolves_into**: the mon before/after it · **evolve_cost**: EP\n"
     "• **flee** / **caught** (optional): what it says when it escapes / when it's caught\n"
     "• Art: square SVG, under 2 MB, no outside links. Draw letters as shapes — text may not render.\n\n"
     "**`!edit <mon>`** then `field: value` lines (and/or attach a new .svg) · **`!list`** — every mon\n"
@@ -1514,6 +1518,8 @@ FIELD_ALIASES = {
     "evolution_cost": "evolve_cost", "cost": "evolve_cost", "flee": "flee", "flee_line": "flee",
     "caught": "caught", "caught_line": "caught", "active": "active", "creator": "creator",
     "look": "look", "looks": "look", "description": "look", "appearance": "look",
+    "evolves_into": "evolves_into", "evolves into": "evolves_into", "evolve_into": "evolves_into",
+    "evolves_to": "evolves_into", "pre_evolution_of": "evolves_into",
 }
 _FIELD_RE = re.compile(r"^[\s>\-*•]*\**\s*([a-zA-Z_ ]{2,16}?)\s*\**\s*[:=]\s*\**\s*(.*?)\s*$")
 
@@ -1745,6 +1751,36 @@ def validate_draft(f, guild, editing=None):
             elif stage_of(parent) >= MAX_STAGES:
                 problems.append(f"{parent['name']} is already a stage {MAX_STAGES} — lines stop at {MAX_STAGES} stages.")
     d["evolves_from"] = ef
+    # evolves_into: a new mon slotted in BEFORE an existing base mon (a pre-evolution)
+    ei = f.get("evolves_into", "").strip()
+    if ei.lower() in ("none", "no", "-", "n/a"):
+        ei = ""
+    d["evolves_into"] = ""
+    if ei:
+        if editing:
+            problems.append("**evolves_into** only works on a new mon. To relink an existing one, `!edit` the later mon's evolves_from.")
+        else:
+            child = find_mon(ei)
+            if not child:
+                problems.append(f"**evolves_into**: there's no mon called {ei}.")
+            elif ef:
+                problems.append("Use evolves_from **or** evolves_into on a new mon, not both.")
+            elif child["evolves_from"]:
+                problems.append(f"{child['name']} already evolves from {child['evolves_from']}. "
+                                f"A pre-evolution has to go before the first mon in the line.")
+            elif (child["rarity"] or "") == "mythic":
+                problems.append(f"{child['name']} is mythic, and mythics don't evolve.")
+            elif len(chain_of(child)) + 1 > MAX_STAGES:
+                problems.append(f"{child['name']}'s line is already {MAX_STAGES} stages long.")
+            else:
+                d["evolves_into"] = child["name"]
+    if d.get("rarity") == "mythic":
+        if ef or d["evolves_into"] or (editing and (editing["evolves_to"] or editing["evolves_from"])):
+            problems.append("**mythic** mons stand alone: no evolves_from, evolves_into, or evolutions.")
+    if ef:
+        _p = find_mon(ef)
+        if _p and (_p["rarity"] or "") == "mythic":
+            problems.append(f"{_p['name']} is mythic, and mythics don't evolve.")
     cost = f.get("evolve_cost", "").strip()
     d["evolve_cost"] = None
     if cost:
@@ -1767,6 +1803,8 @@ def draft_embed(d, title):
     e.add_field(name="Roams", value=channels_text(d["channels"]), inline=False)
     if d.get("look"):
         e.add_field(name="Looks like", value=d["look"], inline=False)
+    if d.get("evolves_into"):
+        e.add_field(name="Evolves into", value=f"{d['evolves_into']} (this becomes its pre-evolution)", inline=False)
     if d.get("evolves_from"):
         cost = d["evolve_cost"] if d.get("evolve_cost") is not None else "default"
         e.add_field(name="Evolves from", value=f"{d['evolves_from']} (cost: {cost} EP)", inline=False)
@@ -1850,6 +1888,12 @@ def save_new_mon(d, svg, creator):
         parent = get_mon(d["evolves_from"])
         cost = d["evolve_cost"] if d.get("evolve_cost") is not None else {1: 7, 2: 20}.get(stage_of(parent), 40)
         ex("UPDATE mons SET evolves_to=?, evolution_cost=? WHERE id=?", (d["name"], cost, parent["id"]))
+    if d.get("evolves_into"):
+        child = get_mon(d["evolves_into"])
+        if child and not child["evolves_from"]:
+            cost = d["evolve_cost"] if d.get("evolve_cost") is not None else 7
+            ex("UPDATE mons SET evolves_to=?, evolution_cost=? WHERE name=?", (child["name"], cost, d["name"]))
+            ex("UPDATE mons SET evolves_from=? WHERE id=?", (d["name"], child["id"]))
 
 
 async def cmd_confirm(message):
@@ -1873,6 +1917,8 @@ async def cmd_confirm(message):
     pending_adds.pop(_pk(message), None)
     where = channels_text(d["channels"])
     line = f" It evolves from {d['evolves_from']}." if d["evolves_from"] else ""
+    if d.get("evolves_into"):
+        line += f" It evolves into {d['evolves_into']}."
     # Plain message, not a reply: the conversation is finished.
     await message.channel.send(f"✨ **{d['name']}** is real now. It roams {where}.{line}", allowed_mentions=NONE_MENTIONS)
     log.info("new mon %s by %s", d["name"], creator)
@@ -2455,7 +2501,7 @@ def main():
         log.warning("saves: %s — not on a /data volume, so they'll reset on redeploy", DATA_DIR)
     if not MASTER_IDS:
         log.warning("MASTER_IDS isn't set — nobody holds the Mon Master key yet.")
-    log.info("BUILD mongo-9 (4-stage lines · 'any' mons roam every channel a mon has spawned in · one spawn timer per server, longest-waiting channel first · 30-min catch window · no spawn within %d msgs of MON GO · catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", SPAWN_GAP_MESSAGES, int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
+    log.info("BUILD mongo-10 (mythic rarity · evolves_into pre-evolutions · 4-stage lines · 'any' mons roam every channel a mon has spawned in · one spawn timer per server, longest-waiting channel first · 30-min catch window · no spawn within %d msgs of MON GO · catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", SPAWN_GAP_MESSAGES, int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
     client.run(TOKEN, log_handler=None)
 
 
