@@ -1933,12 +1933,13 @@ async def cmd_dex(message, arg):
                 bk = b["name"].lower()
                 if bk in done or bk not in active:
                     continue
-                if not (bk in normal or bk in shinies or is_seen(b["name"])):
-                    continue             # stone forms stay secret until someone finds one
                 after = chain_of(b)[stage_of(b) - 1:]          # the stone form and anything after it
                 bparts = [entry(y, sparts) for y in after]
-                branches.append(f"    ↳ {TYPE_EMOJI.get(b['stone'], '💎')} {x['name']} + {b['stone']} stone → "
-                                + " → ".join(bparts))
+                if bk in normal or bk in shinies or is_seen(b["name"]):
+                    branches.append(f"    ↳ {TYPE_EMOJI.get(b['stone'], '💎')} {x['name']} + {b['stone']} stone → "
+                                    + " → ".join(bparts))
+                else:                    # not found yet: show there IS a branch, but not which stone
+                    branches.append(f"    ↳ 💎 {x['name']} + a stone? → " + " → ".join(bparts))
         lines.append(f"{TYPE_EMOJI.get(line[0]['type'], '')} " + " → ".join(parts))
         lines += branches
         if sparts:
@@ -1949,7 +1950,7 @@ async def cmd_dex(message, arg):
     extra = f" · ✨ {shiny_n} shiny" if shiny_n else ""
     e = discord.Embed(title=f"{title} · {seen_n}/{len(done)} discovered{extra}",
                       description="\n".join(lines)[:4000] or "Nothing roams yet.", color=0x9A8CC8)
-    e.set_footer(text="✅ caught · ✨ caught shiny (its own line) · 👁 seen in the wild · ❔ undiscovered · !mon <name> for a closer look")
+    e.set_footer(text="✅ caught · ✨ caught shiny (its own line) · 👁 seen in the wild · ❔ undiscovered · 💎 a stone does something · !mon <name> for a closer look")
     await send_card(message, embed=e, allowed_mentions=NONE_MENTIONS)
 
 
@@ -2709,7 +2710,7 @@ def draft_embed(d, title):
         e.add_field(name="Evolves into", value=f"{d['evolves_into']} (this becomes its pre-evolution)", inline=False)
     if d.get("evolves_from") and d.get("stone"):
         e.add_field(name="Evolves from", value=f"{d['evolves_from']}, with a {TYPE_EMOJI.get(d['stone'], '')} "
-                    f"{d['stone']} stone (a stone form: no EP, and it stays secret until someone finds it)", inline=False)
+                    f"{d['stone']} stone (a stone form: no EP, and its name stays secret until someone finds it)", inline=False)
     elif d.get("evolves_from"):
         cost = d["evolve_cost"] if d.get("evolve_cost") is not None else "default"
         e.add_field(name="Evolves from", value=f"{d['evolves_from']} (cost: {cost} EP)", inline=False)
@@ -2825,8 +2826,8 @@ async def cmd_confirm(message):
     where = channels_text(d["channels"])
     line = f" It evolves from {d['evolves_from']}." if d["evolves_from"] else ""
     if d["evolves_from"] and d.get("stone"):
-        line = (f" It evolves from {d['evolves_from']} with a {d['stone']} stone. "
-                "Players won't see it in their dex until someone finds it.")
+        line = (f" It evolves from {d['evolves_from']} with a{'n' if d['stone'][0] in 'aeiou' else ''} {d['stone']} stone. "
+                "Players see it as 💎 ??? in their dex until someone finds it.")
     if d.get("evolves_into"):
         line += f" It evolves into {d['evolves_into']}."
     # Plain message, not a reply: the conversation is finished.
@@ -3721,7 +3722,7 @@ def main():
         log.warning("saves: %s — not on a /data volume, so they'll reset on redeploy", DATA_DIR)
     if not MASTER_IDS:
         log.warning("MASTER_IDS isn't set — nobody holds the Mon Master key yet.")
-    log.info("BUILD mongo-15 (items: treats, stones, wishbone · !grab · !bag · !drop · stone forms (branching lines) · spawn timer survives restarts · event mon lists · events channel on its own clock · debug shows the event pool · !event edit · event channels join the spawn pool · an event brings its mons to its channel · only spawns count for the chat gap · events channel skips waits during events · bot Masters tagged on command replies and event turns · events: channel · migration · outbreak · shiny odds · own pace · rest when ignored · report · !wild debug · evolution loop guard · home mons x3 · mythic rarity · evolves_into pre-evolutions · 4-stage lines · 'any' mons roam every channel a mon has spawned in · one spawn timer per server, longest-waiting channel first · 30-min catch window · no spawn within %d msgs of MON GO · catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", SPAWN_GAP_MESSAGES, int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
+    log.info("BUILD mongo-16 (dex hints at stone forms · items: treats, stones, wishbone · !grab · !bag · !drop · stone forms (branching lines) · spawn timer survives restarts · event mon lists · events channel on its own clock · debug shows the event pool · !event edit · event channels join the spawn pool · an event brings its mons to its channel · only spawns count for the chat gap · events channel skips waits during events · bot Masters tagged on command replies and event turns · events: channel · migration · outbreak · shiny odds · own pace · rest when ignored · report · !wild debug · evolution loop guard · home mons x3 · mythic rarity · evolves_into pre-evolutions · 4-stage lines · 'any' mons roam every channel a mon has spawned in · one spawn timer per server, longest-waiting channel first · 30-min catch window · no spawn within %d msgs of MON GO · catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", SPAWN_GAP_MESSAGES, int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
     client.run(TOKEN, log_handler=None)
 
 
