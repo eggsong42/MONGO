@@ -27,7 +27,7 @@ Now and then something else turns up in the grass. Each time the server spawns a
 | 💗 Charm Stone · 🔥 Fight Stone · 🔮 Intellect Stone | rare (27%) | Goes in your `!bag`. `!evolve <mon> fight stone` evolves a mon that has a fight stone form, with no EP. Most mons don't have one: the wrong mon does nothing and you keep the stone |
 | 🦴 Wishbone | super rare (3%) | Goes in your bag. `!catch wishbone` on any loose mon catches it, even a mythic. One use |
 
-**Stone forms** are how lines branch. A mon can have its normal EP evolution *and* up to three stone forms, one per stone. Stone forms stay hidden (not even ❔ in the dex) until someone on the server finds one. The tier weights can be changed with `ITEM_UNCOMMON_WEIGHT`, `ITEM_RARE_WEIGHT` and `ITEM_SUPER_RARE_WEIGHT`.
+**Stone forms** are how lines branch. A mon can have its normal EP evolution *and* up to three stone forms, one per stone. Until someone on the server finds a stone form, the dex shows it as `💎 Raffluff + a stone? → ❔ ???`: you know a stone does *something*, but not which one. The tier weights can be changed with `ITEM_UNCOMMON_WEIGHT`, `ITEM_RARE_WEIGHT` and `ITEM_SUPER_RARE_WEIGHT`.
 
 ## Commands
 
