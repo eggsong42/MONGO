@@ -17,6 +17,18 @@ A creature-catching game that lives in your Discord channels. Mons wander in, th
 - Spend EP with `!evolve <mon>` (add `shiny` to evolve your shiny one). Shinies get their own line in `!dex`.
 - **There's no sign-up.** Catching your first mon is how you join.
 
+## Items
+
+Now and then something else turns up in the grass. Each time the server spawns a mon, there's a 30% chance (`ITEM_CHANCE`) an item also drops in a channel where people are around. The first person to type **`!grab`** takes it. If nobody does, it rolls away after 15 minutes (`ITEM_WINDOW_MINUTES`).
+
+| Item | How rare | What it does |
+|---|---|---|
+| 🍪 Charm Cookie · 🥩 Fight Jerky · 🍵 Intellect Tea | uncommon (70% of drops) | +3 to that stat, straight away (`TREAT_AMOUNT`) |
+| 💗 Charm Stone · 🔥 Fight Stone · 🔮 Intellect Stone | rare (27%) | Goes in your `!bag`. `!evolve <mon> fight stone` evolves a mon that has a fight stone form, with no EP. Most mons don't have one: the wrong mon does nothing and you keep the stone |
+| 🦴 Wishbone | super rare (3%) | Goes in your bag. `!catch wishbone` on any loose mon catches it, even a mythic. One use |
+
+**Stone forms** are how lines branch. A mon can have its normal EP evolution *and* up to three stone forms, one per stone. Stone forms stay hidden (not even ❔ in the dex) until someone on the server finds one. The tier weights can be changed with `ITEM_UNCOMMON_WEIGHT`, `ITEM_RARE_WEIGHT` and `ITEM_SUPER_RARE_WEIGHT`.
+
 ## Commands
 
 **Everyone**
@@ -29,6 +41,10 @@ A creature-catching game that lives in your Discord channels. Mons wander in, th
 | `!dex` | Every mon line: ✅ caught · 👁 seen · ❔ undiscovered |
 | `!mon <name>` | A closer look. Undiscovered mons show as a silhouette |
 | `!evolve <name>` | Spend EP to evolve one of your mons (`!evolve <name> shiny` evolves your shiny one) |
+| `!evolve <name> charm stone` | Try a stone (charm / fight / intellect) on one of your mons |
+| `!grab` | Take the item lying in this channel. First come, first served |
+| `!bag [@someone]` | Your items |
+| `!catch wishbone` | Use a Wishbone: this catch can't fail |
 | `!top` | Leaderboard (bots get a 🤖) |
 | `!mongo` | Help |
 
@@ -41,6 +57,7 @@ A creature-catching game that lives in your Discord channels. Mons wander in, th
 | `!edit <mon>` + `field: value` lines | Change a mon (attach a new `.svg` to redraw it). Renames carry through everywhere |
 | `!list` | Every mon, with its level, rarity, stage, channels and evolution |
 | `!spawn <mon> [#channel]` | Drop one in right now |
+| `!drop [item] [#channel]` | Put an item in the grass (random if none named): `cookie`, `jerky`, `tea`, `charm stone`, `fight stone`, `intellect stone`, `wishbone` |
 | `!event #channel\|all <time> [modifiers] ["name"]` | e.g. `!event all 60 x3 charm`. Migrations, outbreaks, shiny odds, its own pace, and the events channel: see **Events** below. Also `!event list`, `!event stop`, `!event help` |
 | `!wild debug [#channel]` | Why each mon can or can't spawn in that channel, its odds there, and any broken evolution lines |
 | `!channels` · `!channels add #a #b` · `!channels remove #a` | Where mons set to `any` roam: the wild channels plus every channel a mon has spawned in. `remove` keeps them out of one |

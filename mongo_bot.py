@@ -131,6 +131,51 @@ EVENT_IGNORE_PAUSE = int(_env_float("EVENT_IGNORE_PAUSE", 3))   # an event rests
 HOME_WEIGHT = _env_float("HOME_WEIGHT", 3)       # a channel's own mons count ×3 there, so roamers don't drown them out
 MAX_STAGES = int(_env_float("MAX_STAGES", 4))   # egg → larva → pupa → adult
 SVG_MAX_BYTES = 2_000_000
+
+# ── Items: things that turn up in the grass besides mons ────────────────────
+# Each time the server spawns a mon, ITEM_CHANCE that an item also drops in an active channel.
+# First `!grab` takes it. Treats count straight away; stones and the Wishbone go in the bag.
+ITEM_CHANCE = max(0.0, min(1.0, _env_float("ITEM_CHANCE", 0.3)))
+ITEM_WINDOW_MINUTES = _env_float("ITEM_WINDOW_MINUTES", 15)
+TREAT_AMOUNT = int(_env_float("TREAT_AMOUNT", 3))
+ITEM_TIER_WEIGHT = {"uncommon": _env_float("ITEM_UNCOMMON_WEIGHT", 70), "rare": _env_float("ITEM_RARE_WEIGHT", 27),
+                    "super rare": _env_float("ITEM_SUPER_RARE_WEIGHT", 3)}
+ITEMS = {
+    "charm cookie": {"emoji": "🍪", "kind": "treat", "type": "charm", "tier": "uncommon",
+                     "look": "a heart-shaped cookie, still warm"},
+    "fight jerky": {"emoji": "🥩", "kind": "treat", "type": "fight", "tier": "uncommon",
+                    "look": "a tough strip of jerky with teeth marks already in it"},
+    "intellect tea": {"emoji": "🍵", "kind": "treat", "type": "intellect", "tier": "uncommon",
+                      "look": "a tiny cup of tea that smells like old libraries"},
+    "charm stone": {"emoji": "💗", "kind": "stone", "type": "charm", "tier": "rare",
+                    "look": "a pink stone, warm to the touch, that hums when someone compliments it"},
+    "fight stone": {"emoji": "🔥", "kind": "stone", "type": "fight", "tier": "rare",
+                    "look": "a teal stone with a crack of ember light running through it"},
+    "intellect stone": {"emoji": "🔮", "kind": "stone", "type": "intellect", "tier": "rare",
+                        "look": "a lilac stone with tiny letters moving under its surface"},
+    "wishbone": {"emoji": "🦴", "kind": "wishbone", "type": "", "tier": "super rare",
+                 "look": "a small golden wishbone. Snap it on a catch and the mon is yours, no questions asked"},
+}
+STONE_OF = {it["type"]: name for name, it in ITEMS.items() if it["kind"] == "stone"}   # "charm" -> "charm stone"
+
+
+def item_label(key, bold=True):
+    it = ITEMS[key]
+    name = key.title()
+    return f"{it['emoji']} **{name}**" if bold else f"{it['emoji']} {name}"
+
+
+def find_item(text):
+    """'charm stone', 'Charm', '💗', 'wishbone', 'tea' -> the item key, or None."""
+    t = re.sub(r"[^\w\s]", " ", (text or "").lower()).strip()
+    t = re.sub(r"\s+", " ", t)
+    for key, it in ITEMS.items():
+        if it["emoji"] in (text or ""):
+            return key
+    if t in ITEMS:
+        return t
+    hits = [k for k in ITEMS if t and (k.startswith(t) or t in k.split())]
+    return hits[0] if len(hits) == 1 else None
 NONE_MENTIONS = discord.AllowedMentions.none()
 # Replies to the Master ping him on purpose: that is what summons a bot to answer.
 SUMMON_MENTIONS = discord.AllowedMentions(everyone=False, users=False, roles=False, replied_user=True)
@@ -170,6 +215,10 @@ CREATE TABLE IF NOT EXISTS live_spawns(
   channel_id INTEGER PRIMARY KEY, message_id INTEGER, mon_name TEXT, shiny INTEGER DEFAULT 0,
   started REAL, expires REAL);
 CREATE INDEX IF NOT EXISTS caught_user ON caught(user_id);
+CREATE TABLE IF NOT EXISTS bag(
+  user_id INTEGER, item TEXT, qty INTEGER DEFAULT 0, PRIMARY KEY(user_id, item));
+CREATE TABLE IF NOT EXISTS live_items(
+  channel_id INTEGER PRIMARY KEY, message_id INTEGER, item TEXT, started REAL, expires REAL);
 """
 
 
@@ -208,6 +257,8 @@ def open_db(path):
     cols = {r[1] for r in conn.execute("PRAGMA table_info(mons)")}
     if "look" not in cols:                                  # saves made before mons had a "look"
         conn.execute("ALTER TABLE mons ADD COLUMN look TEXT DEFAULT ''")
+    if "stone" not in cols:                                 # saves made before stone evolutions
+        conn.execute("ALTER TABLE mons ADD COLUMN stone TEXT DEFAULT ''")
     ecols = {r[1] for r in conn.execute("PRAGMA table_info(events)")}
     for col, kind in EVENT_COLUMNS:                         # saves made before events had modifiers
         if col not in ecols:
@@ -293,11 +344,12 @@ def seed_starters():
     n = 0
     for m in data.get("mons", []):
         ex("INSERT INTO mons(name,type,level,question,answer,rarity,channels,evolves_from,evolves_to,"
-           "evolution_cost,flee_line,caught_line,svg,creator,active,created_at,look) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)",
+           "evolution_cost,flee_line,caught_line,svg,creator,active,created_at,look,stone) "
+           "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?)",
            (m["name"], m["type"], int(m["level"]), m["question"], m.get("answer", ""), m.get("rarity", "common"),
             m.get("channels", "any"), m.get("evolves_from", ""), m.get("evolves_to", ""),
             int(m.get("evolution_cost", 0)), m.get("flee_line", ""), m.get("caught_line", ""),
-            m["svg"], m.get("creator", ""), time.time(), m.get("look", "")))
+            m["svg"], m.get("creator", ""), time.time(), m.get("look", ""), m.get("stone", "")))
         n += 1
     log.info("seeded %d starter mons", n)
     return n
@@ -357,21 +409,43 @@ def stage_of(mon):
 
 
 def chain_of(mon):
-    """The whole evolution line this mon belongs to, base first."""
-    base, guard = mon, 0
-    while base["evolves_from"] and guard < 10:
-        parent = get_mon(base["evolves_from"])
-        if not parent:
+    """The evolution line this mon is on, base first: everything before it, then it and its
+    normal evolutions. (A stone form's line runs through it, not through its sibling.)"""
+    back, cur, seen = [], mon, {mon["name"].lower()}
+    while cur["evolves_from"] and len(back) < 10:
+        parent = get_mon(cur["evolves_from"])
+        if not parent or parent["name"].lower() in seen:
             break
-        base, guard = parent, guard + 1
-    line, cur, guard = [base], base, 0
-    while cur["evolves_to"] and guard < 10:
+        back.append(parent)
+        seen.add(parent["name"].lower())
+        cur = parent
+    line, cur = list(reversed(back)) + [mon], mon
+    while cur["evolves_to"] and len(line) < 12:
         nxt = get_mon(cur["evolves_to"])
-        if not nxt or nxt["name"].lower() in {m["name"].lower() for m in line}:
+        if not nxt or nxt["name"].lower() in seen:
             break
         line.append(nxt)
-        cur, guard = nxt, guard + 1
+        seen.add(nxt["name"].lower())
+        cur = nxt
     return line
+
+
+def stone_forms(mon):
+    """The forms this mon reaches with a stone (not its normal EP evolution)."""
+    return q("SELECT * FROM mons WHERE evolves_from=? AND stone<>'' ORDER BY stone", (mon["name"],))
+
+
+def from_stone(mon):
+    """True if this mon is a stone form, or comes after one, in a line whose base is still around."""
+    cur, guard = mon, 0
+    while cur and cur["evolves_from"] and guard < 10:
+        parent = get_mon(cur["evolves_from"])
+        if parent is None:
+            return False
+        if (cur["stone"] or "") and parent["active"]:
+            return True
+        cur, guard = parent, guard + 1
+    return False
 
 
 def descendants(mon):
@@ -385,6 +459,35 @@ def descendants(mon):
         seen.add(nxt["name"].lower())
         cur = nxt
     return out
+
+
+def all_after(mon):
+    """Every form reachable from this mon, normal or by stone (for loop checks)."""
+    out, todo, seen = [], [mon], set()
+    while todo and len(out) < 40:
+        cur = todo.pop()
+        if cur["name"].lower() in seen:
+            continue
+        seen.add(cur["name"].lower())
+        out.append(cur)
+        todo += q("SELECT * FROM mons WHERE evolves_from=?", (cur["name"],))
+    return out
+
+
+def depth_below(mon):
+    """How many stages this mon's longest line has, counting itself (normal or stone)."""
+    best = 1
+
+    def walk(m, d, seen):
+        nonlocal best
+        best = max(best, d)
+        if d > MAX_STAGES + 2:
+            return
+        for c in q("SELECT * FROM mons WHERE evolves_from=?", (m["name"],)):
+            if c["name"].lower() not in seen:
+                walk(c, d + 1, seen | {c["name"].lower()})
+    walk(mon, 1, {mon["name"].lower()})
+    return best
 
 
 def line_problems():
@@ -401,10 +504,18 @@ def line_problems():
             elif (child["evolves_from"] or "").lower() != m["name"].lower():
                 out.append(f"{m['name']} → {child['name']}, but {child['name']} says it evolves from "
                            f"{child['evolves_from'] or 'nothing'}.")
+        stone = (m["stone"] or "") if "stone" in m.keys() else ""
+        if stone and not frm:
+            out.append(f"{m['name']} needs a {stone} stone but doesn't evolve from anything.")
         if frm:
             parent = mons.get(frm)
             if parent is None:
                 out.append(f"{m['name']} evolves from {m['evolves_from']}, which doesn't exist.")
+            elif stone:
+                twins = [x["name"] for x in mons.values() if x is not m and (x["evolves_from"] or "").lower() == frm
+                         and (x["stone"] or "") == stone]
+                if twins:
+                    out.append(f"{parent['name']} has two {stone} stone forms: {m['name']} and {', '.join(twins)}.")
             elif (parent["evolves_to"] or "").lower() != m["name"].lower():
                 out.append(f"{m['name']} evolves from {parent['name']}, but {parent['name']} evolves into "
                            f"{parent['evolves_to'] or 'nothing'}.")
@@ -1150,6 +1261,210 @@ async def restore_spawns(gid):
     return n
 
 
+# ══════════════════════════════════════════════════════════════════════════════
+# ITEMS: treats, stones and the Wishbone, dropped in the grass for whoever's quickest
+# ══════════════════════════════════════════════════════════════════════════════
+class LiveItem:
+    def __init__(self, channel_id, item, guild_id=None, minutes=None):
+        self.channel_id = channel_id
+        self.guild_id = guild_id
+        self.item = item
+        self.message = None
+        self.message_id = None
+        self.started = time.time()
+        self.expires = self.started + (minutes or ITEM_WINDOW_MINUTES) * 60
+        self.lock = asyncio.Lock()
+        self.done = False
+
+
+live_items = {}         # channel_id -> LiveItem
+
+
+def bag_qty(user_id, item):
+    r = q1("SELECT qty FROM bag WHERE user_id=? AND item=?", (user_id, item))
+    return r["qty"] if r else 0
+
+
+def bag_add(user_id, item, n=1):
+    ex("INSERT INTO bag(user_id,item,qty) VALUES(?,?,?) "
+       "ON CONFLICT(user_id,item) DO UPDATE SET qty=qty+excluded.qty", (user_id, item, n))
+
+
+def bag_take(user_id, item):
+    """Use one of an item. True if they had one."""
+    if bag_qty(user_id, item) < 1:
+        return False
+    ex("UPDATE bag SET qty=qty-1 WHERE user_id=? AND item=?", (user_id, item))
+    ex("DELETE FROM bag WHERE user_id=? AND item=? AND qty<=0", (user_id, item))
+    return True
+
+
+def roll_item():
+    tiers = [t for t, w in ITEM_TIER_WEIGHT.items() if w > 0]
+    if not tiers:
+        return None
+    tier = random.choices(tiers, weights=[ITEM_TIER_WEIGHT[t] for t in tiers])[0]
+    return random.choice([k for k, it in ITEMS.items() if it["tier"] == tier])
+
+
+def item_text(li, state="wild", by=None):
+    it = ITEMS[li.item]
+    tier = it["tier"]
+    if state == "wild":
+        return (f"{it['emoji']} **Something's glinting in the grass!** It's a{'n' if li.item[0] in 'aeiou' else ''} "
+                f"**{li.item.title()}** ({tier}): {it['look']}.\n"
+                f"First to type `!grab` takes it. It'll roll away in {ITEM_WINDOW_MINUTES:g} minutes.")
+    if state == "taken":
+        return f"~~{it['emoji']} {li.item.title()} in the grass~~ · grabbed by **{by}**"
+    return f"~~{it['emoji']} {li.item.title()} in the grass~~ · it rolled away"
+
+
+async def drop_item(channel, item=None, minutes=None):
+    """Drop an item in a channel. Returns the LiveItem, or None if one's already lying there."""
+    if channel.id in live_items:
+        return None
+    item = item or roll_item()
+    if item is None:
+        return None
+    li = LiveItem(channel.id, item, _guild_of(channel), minutes)
+    live_items[channel.id] = li
+    try:
+        msg = await channel.send(item_text(li), allowed_mentions=NONE_MENTIONS)
+    except Exception as e:
+        log.error("item drop failed in %s: %s", getattr(channel, "id", "?"), e)
+        live_items.pop(channel.id, None)
+        return None
+    li.message, li.message_id = msg, msg.id
+    ex("INSERT OR REPLACE INTO live_items(channel_id,message_id,item,started,expires) VALUES(?,?,?,?,?)",
+       (channel.id, msg.id, item, li.started, li.expires))
+    log.info("dropped %s in #%s", item, getattr(channel, "name", channel.id))
+    return li
+
+
+async def expire_item(li):
+    async with li.lock:
+        if li.done:
+            return
+        li.done = True
+    live_items.pop(li.channel_id, None)
+    ex("DELETE FROM live_items WHERE channel_id=?", (li.channel_id,))
+    try:
+        if li.message is not None:
+            await li.message.edit(content=item_text(li, "gone"), allowed_mentions=NONE_MENTIONS)
+    except Exception:
+        pass
+
+
+async def restore_items(gid):
+    n = 0
+    for r in q("SELECT * FROM live_items"):
+        cid = r["channel_id"]
+        if cid in live_items or r["item"] not in ITEMS:
+            continue
+        channel, msg = _channel(cid), None
+        if channel is not None:
+            try:
+                msg = await channel.fetch_message(r["message_id"])
+            except Exception:
+                msg = None
+        if msg is None:
+            ex("DELETE FROM live_items WHERE channel_id=?", (cid,))
+            continue
+        li = LiveItem(cid, r["item"], gid)
+        li.started, li.expires = r["started"], r["expires"]
+        li.message, li.message_id = msg, msg.id
+        live_items[cid] = li
+        n += 1
+    return n
+
+
+async def maybe_drop_item(gid, channels, now):
+    """The server just had a spawn: sometimes something else turns up too, in any channel
+    with people around (not necessarily where the mon is)."""
+    if not ITEM_CHANCE or random.random() >= ITEM_CHANCE:
+        return None
+    free = [c for c in channels if c.id not in live_items]
+    if not free:
+        return None
+    return await drop_item(random.choice(free))
+
+
+async def cmd_grab(message):
+    li = live_items.get(message.channel.id)
+    if li is None:
+        await message.channel.send("Nothing lying around here to grab.", allowed_mentions=NONE_MENTIONS)
+        return
+    author = message.author
+    async with li.lock:
+        if li.done:
+            await _react(message, "💨")
+            return
+        li.done = True
+    live_items.pop(li.channel_id, None)
+    ex("DELETE FROM live_items WHERE channel_id=?", (li.channel_id,))
+    ensure_player(author)
+    name = getattr(author, "display_name", None) or author.name
+    it = ITEMS[li.item]
+    if it["kind"] == "treat":
+        ex(f"UPDATE players SET {it['type']}={it['type']}+? WHERE user_id=?", (TREAT_AMOUNT, author.id))
+        got = f"+{TREAT_AMOUNT} {it['type'].title()}, straight away. Tasty."
+    else:
+        bag_add(author.id, li.item)
+        if it["kind"] == "stone":
+            got = (f"It's in your bag (`!bag`). Some mons change when they touch one: "
+                   f"`!evolve <mon> {it['type']} stone`. Which ones? That's for you to find out.")
+        else:
+            got = "It's in your bag. Snap it on any catch, `!catch wishbone`, and that mon is yours. Once."
+    await _react(message, "✅")
+    try:
+        if li.message is not None:
+            await li.message.edit(content=item_text(li, "taken", by=name), allowed_mentions=NONE_MENTIONS)
+    except Exception:
+        pass
+    await message.channel.send(f"{it['emoji']} **{name}** grabbed the **{li.item.title()}**! {got}",
+                               allowed_mentions=NONE_MENTIONS)
+
+
+async def cmd_bag(message):
+    u = _target_user(message)
+    rows = q("SELECT item, qty FROM bag WHERE user_id=? AND qty>0", (u.id,))
+    who = getattr(u, "display_name", None) or u.name
+    mine = u.id == message.author.id
+    order = list(ITEMS)
+    rows = sorted((r for r in rows if r["item"] in ITEMS), key=lambda r: order.index(r["item"]))
+    owner = "Your" if mine else f"{who}'s"
+    if not rows:
+        text = (f"🎒 **{owner} bag** is empty. Things turn up in the grass now and "
+                "then: be first to `!grab` them.")
+    else:
+        lines = [f"{item_label(r['item'])} ×{r['qty']}" for r in rows]
+        text = f"🎒 **{owner} bag**\n" + "\n".join(lines)
+        text += "\n-# Stones: `!evolve <mon> <charm|fight|intellect> stone` · Wishbone: `!catch wishbone` on any mon"
+    await message.channel.send(text[:2000], allowed_mentions=NONE_MENTIONS)
+
+
+async def cmd_drop(message, rest):
+    """Masters: !drop [item] [#channel] — put an item in the grass (random if no item named)."""
+    ids, unknown, left = channel_refs(rest, _msg_guild(message))
+    channel = _channel(ids[0]) if ids else message.channel
+    if channel is None:
+        await message.channel.send("I can't see that channel.", allowed_mentions=NONE_MENTIONS)
+        return
+    left = (left or "").strip()
+    item = None
+    if left:
+        item = find_item(left)
+        if item is None:
+            names = ", ".join(item_label(k, bold=False) for k in ITEMS)
+            await message.channel.send(f"I don't know that item. There's: {names}.", allowed_mentions=NONE_MENTIONS)
+            return
+    li = await drop_item(channel, item)
+    if li is None:
+        await message.channel.send(f"Something's already lying in <#{channel.id}>.", allowed_mentions=NONE_MENTIONS)
+    elif channel.id != message.channel.id:
+        await message.channel.send(f"Dropped a {item_label(li.item)} in <#{channel.id}>.", allowed_mentions=NONE_MENTIONS)
+
+
 def _guild_ids():
     return [g.id for g in client.guilds if guild_allowed(g.id)]
 
@@ -1165,6 +1480,11 @@ async def tick():
             if sp.guild_id is not None:
                 use_guild(sp.guild_id)
             await expire_spawn(sp)
+    for li in list(live_items.values()):
+        if not li.done and now >= li.expires:
+            if li.guild_id is not None:
+                use_guild(li.guild_id)
+            await expire_item(li)
     window = ACTIVE_WINDOW_MINUTES * 60
     for gid in _guild_ids():
         use_guild(gid)
@@ -1200,12 +1520,18 @@ async def tick():
             continue                           # still due; try again next tick
         top = max(c[0] for c in cands)         # an event channel goes first
         cands = sorted(c for c in cands if c[0] == top)
+        spawned = False
         for _, _, _, cid, channel in cands:
             mon = pick_mon(cid)
             if mon is not None:
-                await do_spawn(channel, mon)
+                spawned = await do_spawn(channel, mon) is not None
                 break
         schedule_server(gid)
+        if spawned:
+            try:
+                await maybe_drop_item(gid, [c[4] for c in cands], now)
+            except Exception as e:
+                log.warning("item drop failed: %s", e)
 
 
 def event_pace(ev):
@@ -1328,7 +1654,7 @@ def mask_code(text):
 # as long as it isn't inside backticks.
 _ANY_CMD_RE = re.compile(
     r"(?<![\w!])!(?:my\s+mongo|mymongo|mongo|monhelp|team|dex|stats|evolve|mon|wild|top|pingme|masters|"
-    r"go|add|confirm|cancel|edit|list|spawn|event|channels|retire|unretire)\b", re.I)
+    r"grab|bag|go|add|confirm|cancel|edit|list|spawn|drop|event|channels|retire|unretire)\b", re.I)
 
 
 def extract_attempt(message, sp):
@@ -1362,16 +1688,27 @@ async def _react(message, emoji):
         pass
 
 
+def wants_wishbone(answer):
+    return bool(re.fullmatch(r"\s*(?:(?:use|with|snap)\s+)?(?:(?:a|my|the)\s+)?(?:wishbone|🦴)\s*[.!]*\s*",
+                             answer or "", re.I))
+
+
 async def handle_attempt(message, sp, answer):
     author = message.author
-    if sp.attempted.get(author.id, 0) >= CATCH_ATTEMPTS:
+    wish = wants_wishbone(answer)
+    if wish and bag_qty(author.id, "wishbone") < 1:
+        await message.channel.send("🦴 No wishbone in your bag. They're the rarest thing in the grass: "
+                                   "watch for one and `!grab` it. (That didn't use a try.)", allowed_mentions=NONE_MENTIONS)
+        return
+    if not wish and sp.attempted.get(author.id, 0) >= CATCH_ATTEMPTS:
         await _react(message, "✋")                # out of tries for this mon
         return
     if len(answer) < 2:
         await _react(message, "❓")
         return
-    sp.attempted[author.id] = sp.attempted.get(author.id, 0) + 1
-    left = CATCH_ATTEMPTS - sp.attempted[author.id]
+    if not wish:
+        sp.attempted[author.id] = sp.attempted.get(author.id, 0) + 1
+    left = CATCH_ATTEMPTS - sp.attempted.get(author.id, 0)
     async with sp.lock:
         if sp.done:
             await _react(message, "💨")
@@ -1381,7 +1718,9 @@ async def handle_attempt(message, sp, answer):
         stat = player[mon["type"]] if player else 0
         name = getattr(author, "display_name", None) or author.name
         reach = stat < mon["level"]
-        if not reach:
+        if wish and bag_take(author.id, "wishbone"):
+            caught, line, source = True, mon["caught_line"] or "Snap! The wishbone breaks, and the wish comes true.", "wishbone"
+        elif not reach:
             caught, line, source = True, mon["caught_line"] or "…you've earned this.", "auto"
         elif riddle_correct(mon, answer):
             caught, line, source = True, mon["caught_line"] or "That's the answer.", "riddle"
@@ -1390,7 +1729,7 @@ async def handle_attempt(message, sp, answer):
         broke_free = False
         mythic = (mon["rarity"] or "") == "mythic"
         chance = MYTHIC_CATCH_CHANCE if mythic else CATCH_CHANCE
-        if caught and (mythic or source in ("auto", "riddle")) and random.random() >= chance:
+        if caught and source != "wishbone" and (mythic or source in ("auto", "riddle")) and random.random() >= chance:
             caught, broke_free = False, True      # the right answer, but it wriggled loose
         if not caught:
             await _react(message, "💥" if broke_free else "❌")
@@ -1435,7 +1774,9 @@ async def handle_attempt(message, sp, answer):
     shiny = " ✨" if sp.shiny else ""
     ping = CATCH_PING == "all" or (CATCH_PING == "bots" and getattr(author, "bot", False))
     gains = f"+{s_gain} {mon['type'].title()} · +{ep_gain} EP"
-    if reach:
+    if source == "wishbone":
+        gains = "🦴 *Snap!* The wishbone did its job. " + gains
+    elif reach:
         gains += " · caught above their level!"
     said = f"\n*“{line}”*" if line else ""
     extra = (f"\nThat was {'your' if ping else 'their'} first mon — welcome to MON GO! "
@@ -1444,6 +1785,8 @@ async def handle_attempt(message, sp, answer):
     if mon["evolves_to"]:
         cmd = f"!evolve {mon['name']}" + (" shiny" if sp.shiny else "")
         evo = f"\nIt can evolve for {mon['evolution_cost']} EP: `{cmd}`"
+    elif stone_forms(mon):
+        evo = "\nIt won't evolve on its own… but something about it feels unfinished."
     menu = "\n📖 **Type `!my mongo` for your menu: stats, EP, your dex, evolving and every command.**"
     who = f"<@{author.id}> 🎉 You caught" if ping else f"🎉 **{name}** caught"
     kwargs = {"content": f"{who} **{mon['name']}**{shiny}!{said}\n{gains}{extra}{evo}{menu}"[:1900],
@@ -1560,29 +1903,47 @@ async def cmd_dex(message, arg):
     for r in q("SELECT DISTINCT mon_name, shiny FROM caught WHERE user_id=?", (u.id,)):
         (shinies if r["shiny"] else normal).add(r["mon_name"].lower())
     done, lines = set(), []
-    seen_n = shiny_n = 0
+    counts = {"seen": 0, "shiny": 0}
+    active = {m["name"].lower() for m in mons}
+
+    def entry(x, sparts):
+        k = x["name"].lower()
+        done.add(k)
+        if k in shinies:
+            sparts.append(f"✨ **{x['name']}**")
+            counts["shiny"] += 1
+        if k in normal:
+            counts["seen"] += 1
+            return f"✅ **{x['name']}**"
+        if k in shinies or is_seen(x["name"]):
+            counts["seen"] += 1
+            return f"👁 {x['name']}"
+        return "❔ ???"
+
     for m in mons:
         if m["name"].lower() in done:
             continue
+        if from_stone(m):
+            continue                     # a stone form (and what follows it) is listed under the mon it branches from
         line = chain_of(m)
-        parts, sparts = [], []
+        sparts, branches = [], []
+        parts = [entry(x, sparts) for x in line]
         for x in line:
-            k = x["name"].lower()
-            done.add(k)
-            if k in normal:
-                parts.append(f"✅ **{x['name']}**")
-                seen_n += 1
-            elif k in shinies or is_seen(x["name"]):
-                parts.append(f"👁 {x['name']}")
-                seen_n += 1
-            else:
-                parts.append("❔ ???")
-            if k in shinies:
-                sparts.append(f"✨ **{x['name']}**")
-                shiny_n += 1
+            for b in stone_forms(x):
+                bk = b["name"].lower()
+                if bk in done or bk not in active:
+                    continue
+                if not (bk in normal or bk in shinies or is_seen(b["name"])):
+                    continue             # stone forms stay secret until someone finds one
+                after = chain_of(b)[stage_of(b) - 1:]          # the stone form and anything after it
+                bparts = [entry(y, sparts) for y in after]
+                branches.append(f"    ↳ {TYPE_EMOJI.get(b['stone'], '💎')} {x['name']} + {b['stone']} stone → "
+                                + " → ".join(bparts))
         lines.append(f"{TYPE_EMOJI.get(line[0]['type'], '')} " + " → ".join(parts))
+        lines += branches
         if sparts:
             lines.append("    ↳ shiny: " + " · ".join(sparts))
+    seen_n, shiny_n = counts["seen"], counts["shiny"]
     who = getattr(u, "display_name", None) or u.name
     title = "MON GO dex" if u.id == message.author.id else f"{who}'s MON GO dex"
     extra = f" · ✨ {shiny_n} shiny" if shiny_n else ""
@@ -1611,6 +1972,12 @@ async def cmd_mon(message, arg, master=False):
             e.add_field(name="Looks like", value=mon["look"], inline=False)
         e.add_field(name="Evolution line", value=" → ".join(
             (x["name"] if (master or is_seen(x["name"])) else "???") for x in chain_of(mon)), inline=False)
+        found = [b for b in stone_forms(mon) if master or is_seen(b["name"])]
+        if found:
+            e.add_field(name="Stone forms", value=" · ".join(
+                f"{item_label(STONE_OF.get(b['stone'], 'charm stone'), bold=False)} → {b['name']}" for b in found), inline=False)
+        if mon["stone"] and mon["evolves_from"]:
+            e.add_field(name="Evolves with", value=f"a {mon['stone']} stone, from {mon['evolves_from']}", inline=False)
         if mon["creator"]:
             e.set_footer(text=f"Designed by {mon['creator']}")
         f = art_file(mon)
@@ -1629,9 +1996,20 @@ async def cmd_evolve(message, arg):
     if m_sh:
         want_shiny = True
         arg = (arg[:m_sh.start()] + " " + arg[m_sh.end():]).strip()
+    # "!evolve Raffluff charm stone" (or "with a 💗") uses a stone from the bag instead of EP
+    stone = None
+    m_st = re.search(r"\s*(?:with\s+)?(?:an?\s+)?\b(charm|fight|intellect)\s+stone\b\s*|\s*(💗|🔥|🔮)\s*", arg or "", re.I)
+    if m_st:
+        stone = (m_st.group(1) or {"💗": "charm", "🔥": "fight", "🔮": "intellect"}[m_st.group(2)]).lower()
+        arg = (arg[:m_st.start()] + " " + arg[m_st.end():]).strip()
+    elif re.search(r"\bstone\b", arg or "", re.I):
+        await message.channel.send("Which stone? `!evolve <mon> charm stone`, `fight stone` or `intellect stone`.",
+                                   allowed_mentions=NONE_MENTIONS)
+        return
     mon = find_mon(arg)
     if not mon:
-        await message.channel.send("Evolve which mon? `!evolve <name>` (add `shiny` to evolve your shiny one)",
+        await message.channel.send("Evolve which mon? `!evolve <name>` (add `shiny` to evolve your shiny one, "
+                                   "or `charm stone` / `fight stone` / `intellect stone` to use a stone)",
                                    allowed_mentions=NONE_MENTIONS)
         return
     order = "shiny DESC" if want_shiny else "shiny ASC"
@@ -1641,26 +2019,46 @@ async def cmd_evolve(message, arg):
         await message.channel.send(f"You don't have a {'shiny ' if want_shiny else ''}{mon['name']}.",
                                    allowed_mentions=NONE_MENTIONS)
         return
-    nxt = get_mon(mon["evolves_to"]) if mon["evolves_to"] else None
-    if not nxt:
-        await message.channel.send(f"{mon['name']} is already in its final form.", allowed_mentions=NONE_MENTIONS)
-        return
-    p = get_player(message.author.id)
-    cost = max(0, mon["evolution_cost"] or 0)
-    if not p or p["ep"] < cost:
-        have = p["ep"] if p else 0
-        await message.channel.send(f"Evolving {mon['name']} takes **{cost} EP** — you have {have}. "
-                                   "Catch more mons to earn EP.", allowed_mentions=NONE_MENTIONS)
-        return
-    ex("UPDATE players SET ep=ep-? WHERE user_id=?", (cost, message.author.id))
+    if stone:
+        key = STONE_OF[stone]
+        if bag_qty(message.author.id, key) < 1:
+            await message.channel.send(f"You don't have a {item_label(key)}. They turn up in the grass now and then: "
+                                       "be first to `!grab` one.", allowed_mentions=NONE_MENTIONS)
+            return
+        nxt = next((b for b in stone_forms(mon) if b["stone"] == stone), None)
+        if nxt is None:
+            await message.channel.send(f"You hold the {item_label(key)} up to {mon['name']}… nothing happens. "
+                                       "The stone's still in your bag.", allowed_mentions=NONE_MENTIONS)
+            return
+        bag_take(message.author.id, key)
+        cost, paid = 0, f"used a {key.title()}"
+    else:
+        nxt = get_mon(mon["evolves_to"]) if mon["evolves_to"] else None
+        if not nxt:
+            if stone_forms(mon):
+                await message.channel.send(f"{mon['name']} won't evolve on its own… maybe something else could coax it.",
+                                           allowed_mentions=NONE_MENTIONS)
+            else:
+                await message.channel.send(f"{mon['name']} is already in its final form.", allowed_mentions=NONE_MENTIONS)
+            return
+        p = get_player(message.author.id)
+        cost = max(0, mon["evolution_cost"] or 0)
+        if not p or p["ep"] < cost:
+            have = p["ep"] if p else 0
+            await message.channel.send(f"Evolving {mon['name']} takes **{cost} EP** — you have {have}. "
+                                       "Catch more mons to earn EP.", allowed_mentions=NONE_MENTIONS)
+            return
+        ex("UPDATE players SET ep=ep-? WHERE user_id=?", (cost, message.author.id))
+        paid = f"−{cost} EP"
     ex("UPDATE caught SET mon_name=?, evolved_from=? WHERE id=?", (nxt["name"], mon["name"], row["id"]))
     mark_seen(nxt["name"])
     name = getattr(message.author, "display_name", None) or message.author.name
     shiny = bool(row["shiny"])
-    e = discord.Embed(title=f"What? {mon['name']} is evolving!",
+    e = discord.Embed(title=(f"The {stone} stone glows… {mon['name']} is evolving!" if stone
+                             else f"What? {mon['name']} is evolving!"),
                       description=f"**{name}'s {mon['name']} evolved into {nxt['name']}{' ✨' if shiny else ''}!**",
                       color=TYPE_COLOR.get(nxt["type"], 0x888888))
-    e.set_footer(text=f"−{cost} EP")
+    e.set_footer(text=paid)
     f = art_file(nxt, "shiny" if shiny else None)
     if f:
         e.set_image(url="attachment://mon.png")
@@ -1906,6 +2304,12 @@ def player_menu(message):
             lines.append("🌟 **Ready to evolve:** " + ", ".join(ready))
         if later:
             lines.append("Saving up for: " + ", ".join(later))
+        bag = q("SELECT item, qty FROM bag WHERE user_id=? AND qty>0", (u.id,))
+        if bag:
+            lines.append("🎒 " + " · ".join(f"{item_label(r['item'], bold=False)} ×{r['qty']}" for r in bag if r["item"] in ITEMS))
+    lying = live_items.get(getattr(message.channel, "id", None))
+    if lying and not lying.done:
+        lines.append(f"✨ A {item_label(lying.item)} is lying right here: `!grab` it!")
     here = active_spawns.get(getattr(message.channel, "id", None))
     if here and not here.done:
         lines.append(f"👉 **{here.mon['name']}** is loose right here! It asks: “{here.mon['question']}”")
@@ -1920,6 +2324,9 @@ HELP = (
     "`!team` — every mon you've caught (✨ = shiny) · `!stats` — your stats and EP · `!dex` — the whole dex\n"
     "`!mon <name>` — a closer look · `!evolve <name>` — spend EP to evolve (add `shiny` for your shiny one)\n"
     "`!top` — leaderboard · `!wild` — how strong the wild is\n"
+    "`!grab` — take an item lying in the grass (first come, first served) · `!bag` — your items\n"
+    "`!evolve <name> charm stone` (or fight / intellect) — try a stone on a mon. Only some mons react. "
+    "`!catch wishbone` — the rarest item: that catch can't fail\n"
     f"You get {CATCH_ATTEMPTS} tries per mon. If your stat in its type is at least its level, a good answer "
     "usually catches it (it can still break free). Otherwise the mon decides."
 )
@@ -1940,6 +2347,7 @@ TEMPLATE = (
     "answer: \n"
     "evolves_from: \n"
     "evolve_cost: \n"
+    "stone: \n"
     "flee: \n"
     "caught: "
 )
@@ -1955,6 +2363,8 @@ GO_MENU = (
     "• **look**: one line on what it looks like — bots that can't see pictures read this\n"
     "• **answer** (optional, for riddles): accepted answers, separated by `|`\n"
     "• **evolves_from**/**evolves_into**: the mon before/after it · **evolve_cost**: EP\n"
+    "• **stone** (optional): charm / fight / intellect. With evolves_from, this mon is a *stone form*: "
+    "reached only with that stone, no EP. One mon can have its normal evolution plus one stone form per stone.\n"
     "• **flee** / **caught** (optional): what it says when it escapes / when it's caught\n"
     "• Art: square SVG, under 2 MB, no outside links. Draw letters as shapes — text may not render."
 )
@@ -1963,6 +2373,8 @@ GO_MENU_2 = (
     "🗝️ **Running the wild**\n"
     "**`!edit <mon>`** then `field: value` lines (and/or attach a new .svg) · **`!list`** — every mon\n"
     "**`!spawn <mon> [#channel]`** — drop one in right now\n"
+    "**`!drop [item] [#channel]`** — put an item in the grass (random if you don't name one): "
+    "cookie / jerky / tea (treats), charm / fight / intellect stone, wishbone\n"
     "**`!event #channel|all <time> [x3] [type or mon]`** — e.g. `!event #general 60 x3 charm` · "
     "`!event list` · `!event stop` · **`!event help`** for migrations, outbreaks, shiny odds, own pace and the events channel\n"
     "**`!channels`** · `!channels add #a #b` · `!channels remove #a` — where `any` mons roam\n"
@@ -1984,6 +2396,8 @@ FIELD_ALIASES = {
     "look": "look", "looks": "look", "description": "look", "appearance": "look",
     "evolves_into": "evolves_into", "evolves into": "evolves_into", "evolve_into": "evolves_into",
     "evolves_to": "evolves_into", "pre_evolution_of": "evolves_into",
+    "stone": "stone", "evolves_with": "stone", "evolve_with": "stone", "evolve_stone": "stone",
+    "evolution_stone": "stone",
 }
 _FIELD_RE = re.compile(r"^[\s>\-*•]*\**\s*([a-zA-Z_ ]{2,16}?)\s*\**\s*[:=]\s*\**\s*(.*?)\s*$")
 
@@ -2202,6 +2616,18 @@ def validate_draft(f, guild, editing=None):
     ef = f.get("evolves_from", editing["evolves_from"] if editing else "").strip()
     if ef.lower() in ("none", "no", "-", "n/a"):
         ef = ""
+    st_raw = f.get("stone", (editing["stone"] or "") if editing else "").strip().lower()
+    st_raw = {"💗": "charm", "🔥": "fight", "🔮": "intellect"}.get(st_raw, st_raw)
+    st = re.sub(r"\s*stone\s*$", "", st_raw).strip()
+    if st in ("none", "no", "-", "n/a", ""):
+        st = ""
+    elif st not in TYPES:
+        problems.append("**stone** must be charm, fight or intellect (or blank for a normal evolution).")
+        st = ""
+    if st and not ef:
+        problems.append("A **stone** form needs **evolves_from**: the mon the stone works on.")
+    d["stone"] = st
+    me_name = (editing["name"] if editing else name).lower()
     if ef:
         parent = find_mon(ef)
         if not parent:
@@ -2210,18 +2636,22 @@ def validate_draft(f, guild, editing=None):
             ef = parent["name"]
             if parent["name"].lower() == name.lower():
                 problems.append("A mon can't evolve from itself.")
-            elif parent["evolves_to"] and parent["evolves_to"].lower() != (editing["name"].lower() if editing else name.lower()):
-                problems.append(f"{parent['name']} already evolves into {parent['evolves_to']}.")
-            elif editing and parent["name"].lower() in {m["name"].lower() for m in descendants(editing)}:
+            elif (not st and parent["evolves_to"] and parent["evolves_to"].lower() != me_name):
+                problems.append(f"{parent['name']} already evolves into {parent['evolves_to']}. "
+                                f"To branch off it, add `stone: charm` (or fight / intellect) to make a stone form.")
+            elif st and any(b["stone"] == st and b["name"].lower() != me_name for b in stone_forms(parent)):
+                twin = next(b for b in stone_forms(parent) if b["stone"] == st)
+                problems.append(f"{parent['name']} already has a {st} stone form: {twin['name']}. Pick another stone.")
+            elif editing and parent["name"].lower() in {m["name"].lower() for m in all_after(editing)}:
                 problems.append(f"{parent['name']} already comes after {editing['name']} in its line, "
                                 f"so that would make a loop.")
             elif stage_of(parent) >= MAX_STAGES:
                 problems.append(f"{parent['name']} is already a stage {MAX_STAGES} — lines stop at {MAX_STAGES} stages.")
             elif editing:
-                below = descendants(editing)            # this mon and everything it evolves into
-                if stage_of(parent) + len(below) > MAX_STAGES:
+                depth = depth_below(editing)            # this mon and the longest line after it
+                if stage_of(parent) + depth > MAX_STAGES:
                     problems.append(f"Putting {editing['name']}'s line after {parent['name']} would make it "
-                                    f"{stage_of(parent) + len(below)} stages; lines stop at {MAX_STAGES}.")
+                                    f"{stage_of(parent) + depth} stages; lines stop at {MAX_STAGES}.")
     d["evolves_from"] = ef
     # evolves_into: a new mon slotted in BEFORE an existing base mon (a pre-evolution)
     ei = f.get("evolves_into", "").strip()
@@ -2277,7 +2707,10 @@ def draft_embed(d, title):
         e.add_field(name="Looks like", value=d["look"], inline=False)
     if d.get("evolves_into"):
         e.add_field(name="Evolves into", value=f"{d['evolves_into']} (this becomes its pre-evolution)", inline=False)
-    if d.get("evolves_from"):
+    if d.get("evolves_from") and d.get("stone"):
+        e.add_field(name="Evolves from", value=f"{d['evolves_from']}, with a {TYPE_EMOJI.get(d['stone'], '')} "
+                    f"{d['stone']} stone (a stone form: no EP, and it stays secret until someone finds it)", inline=False)
+    elif d.get("evolves_from"):
         cost = d["evolve_cost"] if d.get("evolve_cost") is not None else "default"
         e.add_field(name="Evolves from", value=f"{d['evolves_from']} (cost: {cost} EP)", inline=False)
     if d.get("answer"):
@@ -2354,10 +2787,11 @@ async def maybe_take_art(message):
 def save_new_mon(d, svg, creator):
     with tx():
         ex("INSERT INTO mons(name,type,level,question,answer,rarity,channels,evolves_from,evolves_to,evolution_cost,"
-           "flee_line,caught_line,svg,creator,active,created_at,look) VALUES(?,?,?,?,?,?,?,?,'',0,?,?,?,?,1,?,?)",
+           "flee_line,caught_line,svg,creator,active,created_at,look,stone) VALUES(?,?,?,?,?,?,?,?,'',0,?,?,?,?,1,?,?,?)",
            (d["name"], d["type"], d["level"], d["question"], d["answer"], d["rarity"], d["channels"],
-            d["evolves_from"], d["flee_line"], d["caught_line"], svg, creator, time.time(), d.get("look", "")))
-        if d["evolves_from"]:
+            d["evolves_from"], d["flee_line"], d["caught_line"], svg, creator, time.time(), d.get("look", ""),
+            d.get("stone", "")))
+        if d["evolves_from"] and not d.get("stone"):
             parent = get_mon(d["evolves_from"])
             cost = d["evolve_cost"] if d.get("evolve_cost") is not None else {1: 7, 2: 20}.get(stage_of(parent), 40)
             ex("UPDATE mons SET evolves_to=?, evolution_cost=? WHERE id=?", (d["name"], cost, parent["id"]))
@@ -2390,6 +2824,9 @@ async def cmd_confirm(message):
     pending_adds.pop(_pk(message), None)
     where = channels_text(d["channels"])
     line = f" It evolves from {d['evolves_from']}." if d["evolves_from"] else ""
+    if d["evolves_from"] and d.get("stone"):
+        line = (f" It evolves from {d['evolves_from']} with a {d['stone']} stone. "
+                "Players won't see it in their dex until someone finds it.")
     if d.get("evolves_into"):
         line += f" It evolves into {d['evolves_into']}."
     # Plain message, not a reply: the conversation is finished.
@@ -2439,10 +2876,13 @@ async def cmd_edit(message, rest):
             ex("UPDATE caught SET mon_name=? WHERE mon_name=?", (d["name"], old))
             ex("UPDATE caught SET evolved_from=? WHERE evolved_from=?", (d["name"], old))
             ex("UPDATE seen SET mon_name=? WHERE mon_name=?", (d["name"], old))
-        if "evolves_from" in fields and d["evolves_from"] != (mon["evolves_from"] or ""):
+        relinked = (("evolves_from" in fields and d["evolves_from"] != (mon["evolves_from"] or ""))
+                    or ("stone" in fields and d["stone"] != (mon["stone"] or "")))
+        if relinked:
             if mon["evolves_from"]:
                 ex("UPDATE mons SET evolves_to='', evolution_cost=0 WHERE name=? AND evolves_to=?", (mon["evolves_from"], d["name"]))
-            if d["evolves_from"]:
+            ex("UPDATE mons SET stone=? WHERE id=?", (d["stone"], mon["id"]))
+            if d["evolves_from"] and not d["stone"]:
                 parent = get_mon(d["evolves_from"])
                 cost = d["evolve_cost"] if d.get("evolve_cost") is not None else {1: 7, 2: 20}.get(stage_of(parent), 40)
                 ex("UPDATE mons SET evolves_to=?, evolution_cost=? WHERE id=?", (d["name"], cost, parent["id"]))
@@ -2472,6 +2912,8 @@ async def cmd_list(message):
     for m in rows:
         where = "any" if m["channels"] == "any" else " ".join(f"<#{c}>" for c in m["channels"].split())
         evo = f" → {m['evolves_to']} ({m['evolution_cost']} EP)" if m["evolves_to"] else ""
+        if m["stone"] and m["evolves_from"]:
+            evo += f" · from {m['evolves_from']} + {TYPE_EMOJI.get(m['stone'], '')} {m['stone']} stone"
         off = " · 💤 retired" if not m["active"] else ""
         lines.append(f"{TYPE_EMOJI.get(m['type'], '')} **{m['name']}** · Lv {m['level']} · "
                      f"{RARITY_EMOJI.get(m['rarity'], '')} {m['rarity']} · stage {stage_of(m)} · {where}{evo}{off}")
@@ -3031,6 +3473,7 @@ async def on_ready():
         use_guild(g.id)
         try:
             await restore_spawns(g.id)
+            await restore_items(g.id)
         except Exception as e:
             log.warning("server %s: couldn't restore loose mons: %s", g.id, e)
         use_guild(g.id)
@@ -3055,9 +3498,9 @@ async def on_guild_join(guild):
     log.info("joined %s (%s) — a fresh game with its own save file", guild.name, guild.id)
 
 
-MASTER_CMDS = ("!go", "!add", "!confirm", "!cancel", "!edit", "!list", "!spawn", "!event", "!channels",
+MASTER_CMDS = ("!go", "!add", "!confirm", "!cancel", "!edit", "!list", "!spawn", "!drop", "!event", "!channels",
                "!retire", "!unretire")
-_MID_CMD_RE = re.compile(r"(?m)^[ \t>*_~`-]*(!(?:go|add\s+mon|confirm|cancel|edit|list|spawn|event|channels|retire|unretire|wild\s+(?:set|auto))\b)",
+_MID_CMD_RE = re.compile(r"(?m)^[ \t>*_~`-]*(!(?:go|add\s+mon|confirm|cancel|edit|list|spawn|drop|event|channels|retire|unretire|wild\s+(?:set|auto))\b)",
                          re.I)
 
 
@@ -3149,6 +3592,10 @@ async def _dispatch_command(message, text=None):
         await cmd_wild(message, rest, boss)
     elif cmd == "!top":
         await cmd_top(message, rest)
+    elif cmd == "!grab":
+        await cmd_grab(message)
+    elif cmd == "!bag":
+        await cmd_bag(message)
     elif cmd == "!pingme":
         await cmd_pingme(message, rest, boss)
     elif cmd == "!mongo" and rest.lower().startswith("judge"):
@@ -3166,7 +3613,7 @@ async def _dispatch_command(message, text=None):
             await cmd_masters(message, rest)
     elif cmd in MASTER_CMDS:
         if not boss:
-            if cmd in ("!go", "!add", "!spawn", "!event"):
+            if cmd in ("!go", "!add", "!spawn", "!drop", "!event"):
                 await message.channel.send("🗝️ That's the Mon Master's key.", allowed_mentions=NONE_MENTIONS)
             return True
         if cmd == "!go":
@@ -3185,6 +3632,8 @@ async def _dispatch_command(message, text=None):
             await cmd_list(message)
         elif cmd == "!spawn":
             await cmd_spawn(message, rest)
+        elif cmd == "!drop":
+            await cmd_drop(message, rest)
         elif cmd == "!event":
             await cmd_event(message, rest)
         elif cmd == "!channels":
@@ -3272,7 +3721,7 @@ def main():
         log.warning("saves: %s — not on a /data volume, so they'll reset on redeploy", DATA_DIR)
     if not MASTER_IDS:
         log.warning("MASTER_IDS isn't set — nobody holds the Mon Master key yet.")
-    log.info("BUILD mongo-14 (spawn timer survives restarts · event mon lists · events channel on its own clock · debug shows the event pool · !event edit · event channels join the spawn pool · an event brings its mons to its channel · only spawns count for the chat gap · events channel skips waits during events · bot Masters tagged on command replies and event turns · events: channel · migration · outbreak · shiny odds · own pace · rest when ignored · report · !wild debug · evolution loop guard · home mons x3 · mythic rarity · evolves_into pre-evolutions · 4-stage lines · 'any' mons roam every channel a mon has spawned in · one spawn timer per server, longest-waiting channel first · 30-min catch window · no spawn within %d msgs of MON GO · catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", SPAWN_GAP_MESSAGES, int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
+    log.info("BUILD mongo-15 (items: treats, stones, wishbone · !grab · !bag · !drop · stone forms (branching lines) · spawn timer survives restarts · event mon lists · events channel on its own clock · debug shows the event pool · !event edit · event channels join the spawn pool · an event brings its mons to its channel · only spawns count for the chat gap · events channel skips waits during events · bot Masters tagged on command replies and event turns · events: channel · migration · outbreak · shiny odds · own pace · rest when ignored · report · !wild debug · evolution loop guard · home mons x3 · mythic rarity · evolves_into pre-evolutions · 4-stage lines · 'any' mons roam every channel a mon has spawned in · one spawn timer per server, longest-waiting channel first · 30-min catch window · no spawn within %d msgs of MON GO · catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", SPAWN_GAP_MESSAGES, int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
     client.run(TOKEN, log_handler=None)
 
 
