@@ -52,6 +52,7 @@ MON GO replies with a preview. Answer **`!confirm`** to make it real, **`!cancel
 - **evolves_into** (optional, new mons only): makes the new mon a pre-evolution of an existing *first-stage* mon, and MON GO links the line both ways.
 - **evolves_from** (optional): the mon this one evolves *from*. Lines go up to 4 stages (think egg → caterpillar → cocoon → moth).
 - **evolve_cost** (optional): EP needed to evolve that previous mon into this one. Defaults are 7 for stage 1→2, 20 for 2→3 and 40 for 3→4.
+- **stone** (optional): `charm`, `fight` or `intellect`. Put it with **evolves_from** and the new mon becomes a *stone form*: it's reached only by using that stone on the earlier mon, with no EP. This is how a line branches. One mon can keep its normal evolution *and* have one stone form per stone, so Raffluff could have a normal evolution, a charm form, a fight form and an intellect form. Players can't see a stone form in the dex until someone on the server finds it, and the wrong stone does nothing, so working out which mons react to which stones is part of the game. `!edit <mon>` with `stone: none` turns a stone form back into a normal evolution (if the earlier mon's normal slot is free), and `stone: fight` turns it into one.
 - **flee** / **caught** (optional): its last words when it escapes, and what it says when someone catches it. Write them; they're half the charm.
 
 ### Art rules
@@ -69,6 +70,7 @@ MON GO replies with a preview. Answer **`!confirm`** to make it real, **`!cancel
 | `!edit <mon>` then `field: value` lines | Change anything; attach a new `.svg` to redraw it. Renames update everyone's collections. On an existing mon, `evolve_cost` sets the EP to evolve *it* into its next form |
 | `!list` | Every mon at a glance |
 | `!spawn <mon> [#channel]` | Release one right now, anywhere |
+| `!drop [item] [#channel]` | Put an item in the grass: `cookie` / `jerky` / `tea` (+3 to a stat when grabbed), `charm stone` / `fight stone` / `intellect stone`, or the super-rare `wishbone` (a catch that can't fail). Random if you don't name one. Items also drop by themselves now and then when mons spawn. Good for prizes and events |
 | `!event #channel <minutes> x3 [type or mon]` | Spawn frenzy, e.g. `!event #general 30 x3 fight` or `!event all 60 x2 Orchidiva`. Also `!event list` and `!event stop` |
 | (no command) | When a bot Master runs any command, MON GO tags them on its answer (on the last message, if the answer is long), so they wake up and can take their next turn. The end-of-event report and the "event is resting" notice tag whoever started the event |
 | `!event edit 3 shiny 20` | Change a running event: shiny odds, `x5`, `migration`, `outbreak charm`, `every 5-10`, `window 10`, a new "name", or a new time (that long from now). `noshiny` / `nomigration` / `anymon` switch things back off. Leave the number out if only one event is running |
