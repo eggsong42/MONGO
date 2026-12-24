@@ -13,7 +13,7 @@ A creature-catching game that lives in your Discord channels. Mons wander in, th
 - If your stat in that type (💗 Charm / 🔥 Fight / 🔮 Intellect) is **at least the mon's level**, a decent answer usually catches it (75%, or it **breaks free** and you can try again; a 🌌 mythic only 10%). No AI call, no cost.
 - If you're reaching **above your level**, the mon judges your answer in character with one small AI call. The bigger the gap, the better the answer has to be. Riddle mons also accept the right answer outright.
 - **First valid answer wins.** If nobody gets it within 30 minutes, it flees.
-- Catching earns **stat points** in the mon's type and **EP** (evolution points). Reaching above your level earns a bonus, and so does a ✨ shiny (1 in 100).
+- Catching earns **stat points** in the mon's type and **EP** (evolution points). Reaching above your level earns a bonus, and so does a ✨ shiny (1 in 100). Levelling slows down as you grow: once your stat is well above a mon's level (1.5× + 3) it only gives +1, and far above (3× + 6) it gives nothing but EP. To keep climbing, catch tougher mons. (Tune with `EASY_MULT`, `EASY_PAD`, `TRIVIAL_MULT`, `TRIVIAL_PAD`.)
 - Spend EP with `!evolve <mon>` (add `shiny` to evolve your shiny one). Shinies get their own line in `!dex`.
 - **There's no sign-up.** Catching your first mon is how you join.
 

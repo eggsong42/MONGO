@@ -1675,10 +1675,23 @@ def extract_attempt(message, sp):
     return None
 
 
-def rewards(mon, reach, shiny):
-    stat = 1 + mon["level"] // 4 + (1 if reach else 0)
-    ep = 1 + mon["level"] // 5 + (1 if reach else 0) + (1 if shiny else 0)
-    return stat, ep
+# Levelling slows down: a mon well below you teaches you less. Once your stat in its type passes
+# EASY_MULT × its level (+ EASY_PAD), a catch gives just +1; past TRIVIAL_MULT × level (+ TRIVIAL_PAD),
+# it teaches you nothing (EP still counts). So to keep climbing you need mons nearer your level.
+EASY_MULT, EASY_PAD = _env_float("EASY_MULT", 1.5), _env_float("EASY_PAD", 3)
+TRIVIAL_MULT, TRIVIAL_PAD = _env_float("TRIVIAL_MULT", 3), _env_float("TRIVIAL_PAD", 6)
+
+
+def rewards(mon, reach, shiny, stat=0):
+    lv = mon["level"]
+    gain = 1 + lv // 4 + (1 if reach else 0)
+    if not reach:
+        if stat >= lv * TRIVIAL_MULT + TRIVIAL_PAD:
+            gain = 0
+        elif stat >= lv * EASY_MULT + EASY_PAD:
+            gain = min(gain, 1)
+    ep = 1 + lv // 5 + (1 if reach else 0) + (1 if shiny else 0)
+    return gain, ep
 
 
 async def _react(message, emoji):
@@ -1757,7 +1770,7 @@ async def handle_attempt(message, sp, answer):
     schedule_next(sp.channel_id)
     first = player is None or (player["catches"] or 0) == 0
     ensure_player(author)
-    s_gain, ep_gain = rewards(mon, reach, sp.shiny)
+    s_gain, ep_gain = rewards(mon, reach, sp.shiny, stat)
     ex(f"UPDATE players SET {mon['type']}={mon['type']}+?, ep=ep+?, catches=catches+1 WHERE user_id=?",
        (s_gain, ep_gain, author.id))
     ex("INSERT INTO caught(user_id,mon_name,shiny,caught_at,channel_id) VALUES(?,?,?,?,?)",
@@ -1774,6 +1787,8 @@ async def handle_attempt(message, sp, answer):
     shiny = " ✨" if sp.shiny else ""
     ping = CATCH_PING == "all" or (CATCH_PING == "bots" and getattr(author, "bot", False))
     gains = f"+{s_gain} {mon['type'].title()} · +{ep_gain} EP"
+    if s_gain == 0:
+        gains += f" · {mon['name']} is too easy to teach you anything now. Look for tougher mons!"
     if source == "wishbone":
         gains = "🦴 *Snap!* The wishbone did its job. " + gains
     elif reach:
@@ -2329,7 +2344,8 @@ HELP = (
     "`!evolve <name> charm stone` (or fight / intellect) — try a stone on a mon. Only some mons react. "
     "`!catch wishbone` — the rarest item: that catch can't fail\n"
     f"You get {CATCH_ATTEMPTS} tries per mon. If your stat in its type is at least its level, a good answer "
-    "usually catches it (it can still break free). Otherwise the mon decides."
+    "usually catches it (it can still break free). Otherwise the mon decides. "
+    "Mons far below your level teach you less, and eventually nothing: climb by catching tougher ones."
 )
 
 
@@ -3722,7 +3738,7 @@ def main():
         log.warning("saves: %s — not on a /data volume, so they'll reset on redeploy", DATA_DIR)
     if not MASTER_IDS:
         log.warning("MASTER_IDS isn't set — nobody holds the Mon Master key yet.")
-    log.info("BUILD mongo-16 (dex hints at stone forms · items: treats, stones, wishbone · !grab · !bag · !drop · stone forms (branching lines) · spawn timer survives restarts · event mon lists · events channel on its own clock · debug shows the event pool · !event edit · event channels join the spawn pool · an event brings its mons to its channel · only spawns count for the chat gap · events channel skips waits during events · bot Masters tagged on command replies and event turns · events: channel · migration · outbreak · shiny odds · own pace · rest when ignored · report · !wild debug · evolution loop guard · home mons x3 · mythic rarity · evolves_into pre-evolutions · 4-stage lines · 'any' mons roam every channel a mon has spawned in · one spawn timer per server, longest-waiting channel first · 30-min catch window · no spawn within %d msgs of MON GO · catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", SPAWN_GAP_MESSAGES, int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
+    log.info("BUILD mongo-17 (levelling slows: easy mons teach less · dex hints at stone forms · items: treats, stones, wishbone · !grab · !bag · !drop · stone forms (branching lines) · spawn timer survives restarts · event mon lists · events channel on its own clock · debug shows the event pool · !event edit · event channels join the spawn pool · an event brings its mons to its channel · only spawns count for the chat gap · events channel skips waits during events · bot Masters tagged on command replies and event turns · events: channel · migration · outbreak · shiny odds · own pace · rest when ignored · report · !wild debug · evolution loop guard · home mons x3 · mythic rarity · evolves_into pre-evolutions · 4-stage lines · 'any' mons roam every channel a mon has spawned in · one spawn timer per server, longest-waiting channel first · 30-min catch window · no spawn within %d msgs of MON GO · catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", SPAWN_GAP_MESSAGES, int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
     client.run(TOKEN, log_handler=None)
 
 
