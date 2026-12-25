@@ -1985,21 +1985,34 @@ async def cmd_dex(message, arg):
     extra = f" · ✨ {shiny_n} shiny" if shiny_n else ""
     e = discord.Embed(title=f"{title} · {seen_n}/{len(done)} discovered{extra}",
                       description="\n".join(lines)[:4000] or "Nothing roams yet.", color=0x9A8CC8)
-    e.set_footer(text="✅ caught · ✨ caught shiny (its own line) · 👁 seen in the wild · ❔ undiscovered · 💎 a stone does something · !mon <name> for a closer look")
+    e.set_footer(text="✅ caught · ✨ caught shiny (its own line) · 👁 seen in the wild · ❔ undiscovered · 💎 a stone does something · !mon <name> for a closer look, add shiny for your shiny")
     await send_card(message, embed=e, allowed_mentions=NONE_MENTIONS)
 
 
+def has_shiny(user_id, name):
+    return q1("SELECT 1 FROM caught WHERE user_id=? AND mon_name=? AND shiny=1", (user_id, name)) is not None
+
+
 async def cmd_mon(message, arg, master=False):
+    # "!mon Raffluff shiny" (or "!mon shiny Raffluff") shows the shiny art, if you've caught that shiny
+    words = (arg or "").split()
+    want_shiny = any(w.lower() in ("shiny", "✨") for w in words)
+    if want_shiny:
+        arg = " ".join(w for w in words if w.lower() not in ("shiny", "✨"))
     mon = find_mon(arg)
     if not mon:
         await message.channel.send("No mon by that name.", allowed_mentions=NONE_MENTIONS)
         return
-    known = master or is_seen(mon["name"])
+    if want_shiny and not (master or has_shiny(message.author.id, mon["name"])):
+        await message.channel.send(f"You haven't caught a shiny {mon['name']} yet, so its colours stay a secret. "
+                                   "Keep your eyes open. ✨", allowed_mentions=NONE_MENTIONS)
+        return
+    known = master or want_shiny or is_seen(mon["name"])
     if not known:
         e = discord.Embed(title="Who's that mon?", description="Not discovered yet…", color=0x55585E)
         f = art_file(mon, "silhouette")
     else:
-        e = discord.Embed(title=f"{TYPE_EMOJI.get(mon['type'], '')} {mon['name']}",
+        e = discord.Embed(title=f"{TYPE_EMOJI.get(mon['type'], '')} {'✨ Shiny ' if want_shiny else ''}{mon['name']}",
                           description=f"“{mon['question']}”", color=TYPE_COLOR.get(mon["type"], 0x888888))
         e.add_field(name="Type", value=mon["type"].title())
         e.add_field(name="Level", value=str(mon["level"]))
@@ -2016,7 +2029,7 @@ async def cmd_mon(message, arg, master=False):
             e.add_field(name="Evolves with", value=f"a {mon['stone']} stone, from {mon['evolves_from']}", inline=False)
         if mon["creator"]:
             e.set_footer(text=f"Designed by {mon['creator']}")
-        f = art_file(mon)
+        f = art_file(mon, "shiny" if want_shiny else None)
     if f:
         e.set_image(url="attachment://mon.png")
     kwargs = {"embed": e, "allowed_mentions": NONE_MENTIONS}
@@ -2360,7 +2373,7 @@ HELP = (
     "**Commands** — mons spawn in the channels; answer their challenge to catch them.\n"
     "`!catch <answer>` — catch the mon here (or just reply to it)\n"
     "`!team` — every mon you've caught (✨ = shiny) · `!stats` — your stats and EP · `!dex` — the whole dex\n"
-    "`!mon <name>` — a closer look · `!evolve <name>` — spend EP to evolve (add `shiny` for your shiny one)\n"
+    "`!mon <name>` — a closer look (`!mon <name> shiny` for a shiny you've caught) · `!evolve <name>` — spend EP to evolve (add `shiny` for your shiny one)\n"
     "`!top` — leaderboard · `!wild` — how strong the wild is\n"
     "`!grab` — take an item lying in the grass (first come, first served) · `!bag` — your items\n"
     "`!evolve <name> charm stone` (or fight / intellect) — try a stone on a mon. Only some mons react. "
@@ -3778,7 +3791,7 @@ def main():
         log.warning("saves: %s — not on a /data volume, so they'll reset on redeploy", DATA_DIR)
     if not MASTER_IDS:
         log.warning("MASTER_IDS isn't set — nobody holds the Mon Master key yet.")
-    log.info("BUILD mongo-18 (event 'levels 10' / 'all levels' · levelling slows: easy mons teach less · dex hints at stone forms · items: treats, stones, wishbone · !grab · !bag · !drop · stone forms (branching lines) · spawn timer survives restarts · event mon lists · events channel on its own clock · debug shows the event pool · !event edit · event channels join the spawn pool · an event brings its mons to its channel · only spawns count for the chat gap · events channel skips waits during events · bot Masters tagged on command replies and event turns · events: channel · migration · outbreak · shiny odds · own pace · rest when ignored · report · !wild debug · evolution loop guard · home mons x3 · mythic rarity · evolves_into pre-evolutions · 4-stage lines · 'any' mons roam every channel a mon has spawned in · one spawn timer per server, longest-waiting channel first · 30-min catch window · no spawn within %d msgs of MON GO · catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", SPAWN_GAP_MESSAGES, int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
+    log.info("BUILD mongo-19 (!mon <name> shiny · event 'levels 10' / 'all levels' · levelling slows: easy mons teach less · dex hints at stone forms · items: treats, stones, wishbone · !grab · !bag · !drop · stone forms (branching lines) · spawn timer survives restarts · event mon lists · events channel on its own clock · debug shows the event pool · !event edit · event channels join the spawn pool · an event brings its mons to its channel · only spawns count for the chat gap · events channel skips waits during events · bot Masters tagged on command replies and event turns · events: channel · migration · outbreak · shiny odds · own pace · rest when ignored · report · !wild debug · evolution loop guard · home mons x3 · mythic rarity · evolves_into pre-evolutions · 4-stage lines · 'any' mons roam every channel a mon has spawned in · one spawn timer per server, longest-waiting channel first · 30-min catch window · no spawn within %d msgs of MON GO · catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", SPAWN_GAP_MESSAGES, int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
     client.run(TOKEN, log_handler=None)
 
 
