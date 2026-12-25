@@ -88,6 +88,7 @@ Set the events channel once: `!event channel #mongo-events`. After that, any eve
 | `charm` / `<mon>` / `Hummiphin, Pipkin, Raffluff` | Only that type, that mon, or the mons you list (separate with commas, `+` or `and`). A list of named mons gets even odds and ignores the level cap |
 | `outbreak charm` / `outbreak <mon>` | That type or mon is ×5 more likely, and everything else can still appear |
 | `migration` | Every mon can turn up, whatever channel it usually lives in. Level and rarity still count |
+| `all levels` | No level cap, and evolved forms aren't held back: only rarity counts. With `migration`, truly every mon can appear (legendaries and mythics stay rare). `normal-levels` on an edit switches it off |
 | `shiny 30` | Shinies are 1 in 30 while it runs |
 | `every 5-10` | Its own pace: one mon every 5–10 minutes, one at a time, separate from the server's timer |
 | `window 10` | Each of its mons stays catchable for 10 minutes |
