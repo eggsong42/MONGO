@@ -226,7 +226,7 @@ EVENT_COLUMNS = (
     ("name", "TEXT DEFAULT ''"),            # e.g. The Great Winter Migration
     ("shiny_odds", "INTEGER DEFAULT 0"),    # 1 in N while it runs; 0 = the normal odds
     ("migrate", "INTEGER DEFAULT 0"),       # 1 = every mon can turn up, whatever channel it lives in
-    ("anylevel", "INTEGER DEFAULT 0"),      # 1 = no level cap and no stage penalty: only rarity counts
+    ("anylevel", "INTEGER DEFAULT 0"),      # the event's own level cap (999 = none); evolved forms not held back
     ("boost", "TEXT DEFAULT ''"),           # outbreak: this type or mon counts ×OUTBREAK_WEIGHT
     ("every_lo", "REAL DEFAULT 0"),         # its own spawn pace in minutes (0 = the server's timer)
     ("every_hi", "REAL DEFAULT 0"),
@@ -981,9 +981,15 @@ def wild_state():
             "days_left": max(0.0, WARMUP_DAYS - days), "pinned": False, "stretch": not warm}
 
 
-def spawn_weight(m, w, channel_id=None, anylevel=False):
-    """0 means it can't spawn right now. anylevel (an event's `all levels`): only rarity counts."""
+ALL_LEVELS = 999
+
+
+def spawn_weight(m, w, channel_id=None, anylevel=0):
+    """0 means it can't spawn right now. anylevel: an event's own level cap (`levels 10`, or ALL_LEVELS
+    for `all levels`): mons up to it can spawn, evolved forms aren't held back, and only rarity counts."""
     if anylevel:
+        if m["level"] > anylevel:
+            return 0.0
         base = RARITY_WEIGHT.get(m["rarity"], 10)
         chans = mon_channel_ids(m)
         if channel_id is not None and chans and channel_id in chans:
@@ -1001,10 +1007,10 @@ def spawn_weight(m, w, channel_id=None, anylevel=False):
 
 
 def pick_mon(channel_id):
-    flt, migrate, boost, anylevel = "", False, "", False
+    flt, migrate, boost, anylevel = "", False, "", 0
     for e in active_events(channel_id):
         if e["anylevel"]:
-            anylevel = True
+            anylevel = max(anylevel, e["anylevel"])
         if e["filter"] and not flt:
             flt = e["filter"]
         if e["migrate"]:
@@ -1578,7 +1584,10 @@ def event_summary(ev, minutes=None):
     if ev["migrate"]:
         bits.append("🌿 every mon can turn up, whichever channel it usually lives in")
     if ev["anylevel"]:
-        bits.append("🌠 all levels: evolved and high-level mons can appear too (only rarity counts)")
+        if ev["anylevel"] >= ALL_LEVELS:
+            bits.append("🌠 all levels: evolved and high-level mons can appear too (only rarity counts)")
+        else:
+            bits.append(f"🌠 every mon up to Lv {ev['anylevel']} can appear, evolved ones too (only rarity counts)")
     if ev["filter"]:
         bits.append(f"🎯 only {ev['filter']}")
     if ev["boost"]:
@@ -2144,7 +2153,7 @@ def wild_report(channel_id, guild):
     migrate = any(e["migrate"] or (e["channel_id"] == channel_id and (e["filter"] or is_events_channel(channel_id)))
                   for e in evs)
     boost = next((e["boost"].lower() for e in evs if e["boost"]), "")
-    anylevel = any(e["anylevel"] for e in evs)
+    anylevel = max([e["anylevel"] or 0 for e in evs] or [0])
     for e in evs:
         mods = event_summary(e)
         lines.append(f"• Event: {e['name'] or '#' + str(e['id'])} until <t:{int(e['ends_at'])}:t>"
@@ -2173,7 +2182,8 @@ def wild_report(channel_id, guild):
         if boost and boost in (m["type"], m["name"].lower()):
             x *= OUTBREAK_WEIGHT
         if x <= 0:
-            cant.setdefault(f"level too high for the wild right now", []).append(f"{m['name']} (Lv {m['level']})")
+            why = (f"above this event's Lv {anylevel} limit" if anylevel else "level too high for the wild right now")
+            cant.setdefault(why, []).append(f"{m['name']} (Lv {m['level']})")
             continue
         can.append((m, x, chans is not None))
     if flt:
@@ -2984,7 +2994,7 @@ EVENT_HELP = (
     "• `x3` — spawns three times as often · `charm` / `<mon>` / `Hummiphin, Pipkin, Raffluff` — only those\n"
     "• `outbreak charm` / `outbreak <mon>` — that type or mon ×5 more likely (others still appear)\n"
     "• `migration` — every mon can turn up, whatever channel it lives in (level and rarity still count)\n"
-    "• `all levels` — no level cap and evolved forms aren't held back: only rarity counts (with `migration`, truly every mon can appear)\n"
+    "• `levels 10` — every mon up to Lv 10 can appear, evolved forms too; only rarity counts · `all levels` — no cap at all\n"
     "• `shiny 30` — shinies 1 in 30 · `every 5-10` — its own pace, one mon every 5–10 min · "
     "`window 10` — each stays 10 min\n"
     "`!event channel #mongo-events` sets the events channel, so you can leave the #channel out. Events there run on "
@@ -3024,7 +3034,14 @@ def parse_event_spec(rest, guild):
         wl = words[i].lower().strip(",;")
         nxt = words[i + 1].lower().strip(",;") if i + 1 < len(words) else ""
         if wl in ("all", "any", "every") and nxt in ("levels", "level"):
-            anylevel, i = 1, i + 1
+            anylevel, i = ALL_LEVELS, i + 1
+            after = words[i + 1].lower().strip(",;") if i + 1 < len(words) else ""
+            if re.fullmatch(r"(?:lv|lvl)?\d{1,2}", after):          # "all levels 10" = all levels up to 10
+                anylevel, i = max(1, min(MAX_LEVEL, int(re.sub(r"\D", "", after)))), i + 1
+        elif wl in ("levels", "level", "upto", "maxlevel", "max-level") and re.fullmatch(r"(?:lv|lvl)?\d{1,2}", nxt):
+            anylevel, i = max(1, min(MAX_LEVEL, int(re.sub(r"\D", "", nxt)))), i + 1
+        elif wl == "up" and nxt == "to" and i + 2 < len(words) and re.fullmatch(r"(?:lv|lvl)?\d{1,2}", words[i + 2].lower()):
+            anylevel, i = max(1, min(MAX_LEVEL, int(re.sub(r"\D", "", words[i + 2])))), i + 2
         elif wl in ("all", "everywhere"):
             everywhere = True
         elif re.fullmatch(r"x\d+(\.\d+)?", wl):
@@ -3032,7 +3049,7 @@ def parse_event_spec(rest, guild):
         elif wl in ("migration", "migrate", "migrating"):
             migrate = 1
         elif wl in ("alllevels", "all-levels", "anylevel", "any-level", "everylevel", "every-level"):
-            anylevel = 1
+            anylevel = ALL_LEVELS
         elif wl == "shiny":
             mm = re.fullmatch(r"(?:1/|1in)?(\d+)", nxt.replace(" ", ""))
             if mm and int(mm.group(1)) >= 2:
@@ -3137,7 +3154,8 @@ async def cmd_event_edit(message, rest):
     if spec["migrate"]:
         sets["migrate"] = 1; changed.append("migration")
     if spec["anylevel"]:
-        sets["anylevel"] = 1; changed.append("all levels")
+        sets["anylevel"] = spec["anylevel"]
+        changed.append("all levels" if spec["anylevel"] >= ALL_LEVELS else f"levels up to {spec['anylevel']}")
     if spec["boost"]:
         sets["boost"] = spec["boost"]; changed.append("outbreak")
     if spec["shiny_odds"]:
@@ -3760,7 +3778,7 @@ def main():
         log.warning("saves: %s — not on a /data volume, so they'll reset on redeploy", DATA_DIR)
     if not MASTER_IDS:
         log.warning("MASTER_IDS isn't set — nobody holds the Mon Master key yet.")
-    log.info("BUILD mongo-18 (event 'all levels' · levelling slows: easy mons teach less · dex hints at stone forms · items: treats, stones, wishbone · !grab · !bag · !drop · stone forms (branching lines) · spawn timer survives restarts · event mon lists · events channel on its own clock · debug shows the event pool · !event edit · event channels join the spawn pool · an event brings its mons to its channel · only spawns count for the chat gap · events channel skips waits during events · bot Masters tagged on command replies and event turns · events: channel · migration · outbreak · shiny odds · own pace · rest when ignored · report · !wild debug · evolution loop guard · home mons x3 · mythic rarity · evolves_into pre-evolutions · 4-stage lines · 'any' mons roam every channel a mon has spawned in · one spawn timer per server, longest-waiting channel first · 30-min catch window · no spawn within %d msgs of MON GO · catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", SPAWN_GAP_MESSAGES, int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
+    log.info("BUILD mongo-18 (event 'levels 10' / 'all levels' · levelling slows: easy mons teach less · dex hints at stone forms · items: treats, stones, wishbone · !grab · !bag · !drop · stone forms (branching lines) · spawn timer survives restarts · event mon lists · events channel on its own clock · debug shows the event pool · !event edit · event channels join the spawn pool · an event brings its mons to its channel · only spawns count for the chat gap · events channel skips waits during events · bot Masters tagged on command replies and event turns · events: channel · migration · outbreak · shiny odds · own pace · rest when ignored · report · !wild debug · evolution loop guard · home mons x3 · mythic rarity · evolves_into pre-evolutions · 4-stage lines · 'any' mons roam every channel a mon has spawned in · one spawn timer per server, longest-waiting channel first · 30-min catch window · no spawn within %d msgs of MON GO · catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", SPAWN_GAP_MESSAGES, int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
     client.run(TOKEN, log_handler=None)
 
 
