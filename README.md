@@ -39,7 +39,7 @@ Now and then something else turns up in the grass. Each time the server spawns a
 | `!team [@someone]` | Your mons |
 | `!stats [@someone]` | Charm / Fight / Intellect, EP, catches |
 | `!dex` | Every mon line: ✅ caught · 👁 seen · ❔ undiscovered |
-| `!mon <name>` | A closer look. Undiscovered mons show as a silhouette |
+| `!mon <name>` | A closer look. Undiscovered mons show as a silhouette. `!mon <name> shiny` shows the shiny colours, once you've caught that shiny |
 | `!evolve <name>` | Spend EP to evolve one of your mons (`!evolve <name> shiny` evolves your shiny one) |
 | `!evolve <name> charm stone` | Try a stone (charm / fight / intellect) on one of your mons |
 | `!grab` | Take the item lying in this channel. First come, first served |
