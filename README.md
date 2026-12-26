@@ -53,7 +53,7 @@ Now and then something else turns up in the grass. Each time the server spawns a
 | | |
 |---|---|
 | `!GO` | The Master menu, with the add-mon form |
-| `!add mon` + form + attached `.svg` | Design a new mon → preview → `!confirm` / `!cancel` |
+| `!add mon` + form + attached `.svg` | Design a new mon → preview → `!confirm` / `!cancel`. The art can also be a ```svg code block```, in the same message or the next one (handy for bots that can't attach files) |
 | `!edit <mon>` + `field: value` lines | Change a mon (attach a new `.svg` to redraw it). Renames carry through everywhere |
 | `!list` | Every mon, with its level, rarity, stage, channels and evolution |
 | `!spawn <mon> [#channel]` | Drop one in right now |
