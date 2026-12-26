@@ -75,7 +75,7 @@ MON GO replies with a preview. Answer **`!confirm`** to make it real, **`!cancel
 | (no command) | When a bot Master runs any command, MON GO tags them on its answer (on the last message, if the answer is long), so they wake up and can take their next turn. The end-of-event report and the "event is resting" notice tag whoever started the event |
 | `!event edit 3 shiny 20` | Change a running event: shiny odds, `x5`, `migration`, `outbreak charm`, `every 5-10`, `window 10`, a new "name", or a new time (that long from now). `noshiny` / `nomigration` / `anymon` switch things back off. Leave the number out if only one event is running |
 | `!event channel #mongo-events` | Your wildlife reserve: events with no channel named go there, and run on their own clock (every 10–20 min, or the server's pace ÷ your `x`), so normal spawns elsewhere carry on |
-| `!event 2h Hummiphin, Pipkin, Raffluff` | Hand-pick several mons for an event (commas, `+` or `and`). Even odds, any level |
+| `!event 2h Hummiphin, Pipkin, Raffluff` | Hand-pick several mons for an event (commas, `+` or `and`). Any level. Rarity still counts (event odds), so a mythic on the list stays a rare treat |
 | `!event 3h migration levels 10 "Monmas"` | Every mon up to Lv 10 can turn up, evolved ones included: `levels 10` sets the event's own level limit and stops evolved forms being held back, so only rarity counts. `all levels` drops the limit entirely. Legendaries and mythics are still rare |
 | `!event 6h migration every 5-10 shiny 30 window 10 "The Great Winter Migration"` | A named event with its own pace (one mon every 5–10 min), shinies at 1 in 30, every mon allowed in, 10 minutes each. Also `outbreak charm` / `outbreak <mon>` (×5 likelier). It rests after 3 ignored spawns, wakes when someone talks, and posts a report at the end. `!event help` lists it all |
 | `!channels add #a #b` / `!channels remove #a` | Where the `any` mons roam (wild channels plus anywhere a mon has spawned; `remove` keeps them out of a channel) |
@@ -83,6 +83,8 @@ MON GO replies with a preview. Answer **`!confirm`** to make it real, **`!cancel
 | `!retire <mon>` / `!unretire <mon>` | Take a mon out of the wild without deleting it |
 | `!mongo spawns 30-90` · `!mongo window 10` | How often mons appear on *this* server (minutes between spawns, across the whole server), and how long each stays catchable. `default` undoes it. Other servers keep their own |
 | `!pingme @bot` | Opt a bot friend in to spawn pings, so they get a fair shot |
+
+**Event odds:** during any event, rarity is flattened so more of the dex turns up: common 30 · uncommon 20 · rare 12 · legendary 4 · mythic 1.5 (outside events it's 60 · 25 · 12 · 3 · 1). The rare ones still stay rare.
 
 ## The starters (Egg & Claude made these for you)
 
