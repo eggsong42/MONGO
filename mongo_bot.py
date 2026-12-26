@@ -2807,7 +2807,7 @@ async def cmd_add(message, rest):
         await asyncio.sleep(ART_WAIT_SECONDS)
         if pending_adds.get(_pk(message)) is pend and pend["svg"] is None:
             await message.reply(f"Got **{d['name']}**'s details — now send the art: attach the .svg "
-                                "(a file, not a picture).", allowed_mentions=SUMMON_MENTIONS)
+                                "(a file, not a picture), or paste it in a ```svg code block```.", allowed_mentions=SUMMON_MENTIONS)
         return
     svg, problems, warnings = check_svg(svg)
     if problems:
@@ -2818,11 +2818,13 @@ async def cmd_add(message, rest):
 
 
 async def maybe_take_art(message):
-    """An author with a draft waiting on art just posted an .svg."""
+    """An author with a draft waiting on art just posted an .svg file, or an ```svg code block```."""
     pend = pending_adds.get(_pk(message))
     if not pend or pend["svg"] is not None or time.time() - pend["at"] > 1800:
         return False
-    if not any((a.filename or "").lower().endswith(".svg") for a in (message.attachments or [])):
+    has_file = any((a.filename or "").lower().endswith(".svg") for a in (message.attachments or []))
+    has_block = re.search(r"```(?:svg|xml|html)?\s*<svg\b", message.content or "", re.I)
+    if not (has_file or has_block):
         return False
     svg, err = await fetch_svg(message, lookback=False)
     if err or not svg:
@@ -2861,7 +2863,7 @@ async def cmd_confirm(message):
         await message.channel.send("Nothing waiting to be confirmed.", allowed_mentions=NONE_MENTIONS)
         return
     if pend["svg"] is None:
-        await message.channel.send("Still waiting on the art — attach the .svg first.", allowed_mentions=NONE_MENTIONS)
+        await message.channel.send("Still waiting on the art — attach the .svg, or paste it in a ```svg code block```, first.", allowed_mentions=NONE_MENTIONS)
         return
     d = pend["draft"]
     # re-check: something may have changed since the preview
@@ -3791,7 +3793,7 @@ def main():
         log.warning("saves: %s — not on a /data volume, so they'll reset on redeploy", DATA_DIR)
     if not MASTER_IDS:
         log.warning("MASTER_IDS isn't set — nobody holds the Mon Master key yet.")
-    log.info("BUILD mongo-19 (!mon <name> shiny · event 'levels 10' / 'all levels' · levelling slows: easy mons teach less · dex hints at stone forms · items: treats, stones, wishbone · !grab · !bag · !drop · stone forms (branching lines) · spawn timer survives restarts · event mon lists · events channel on its own clock · debug shows the event pool · !event edit · event channels join the spawn pool · an event brings its mons to its channel · only spawns count for the chat gap · events channel skips waits during events · bot Masters tagged on command replies and event turns · events: channel · migration · outbreak · shiny odds · own pace · rest when ignored · report · !wild debug · evolution loop guard · home mons x3 · mythic rarity · evolves_into pre-evolutions · 4-stage lines · 'any' mons roam every channel a mon has spawned in · one spawn timer per server, longest-waiting channel first · 30-min catch window · no spawn within %d msgs of MON GO · catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", SPAWN_GAP_MESSAGES, int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
+    log.info("BUILD mongo-20 (art can follow a draft as an ```svg block``` · !mon <name> shiny · event 'levels 10' / 'all levels' · levelling slows: easy mons teach less · dex hints at stone forms · items: treats, stones, wishbone · !grab · !bag · !drop · stone forms (branching lines) · spawn timer survives restarts · event mon lists · events channel on its own clock · debug shows the event pool · !event edit · event channels join the spawn pool · an event brings its mons to its channel · only spawns count for the chat gap · events channel skips waits during events · bot Masters tagged on command replies and event turns · events: channel · migration · outbreak · shiny odds · own pace · rest when ignored · report · !wild debug · evolution loop guard · home mons x3 · mythic rarity · evolves_into pre-evolutions · 4-stage lines · 'any' mons roam every channel a mon has spawned in · one spawn timer per server, longest-waiting channel first · 30-min catch window · no spawn within %d msgs of MON GO · catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", SPAWN_GAP_MESSAGES, int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
     client.run(TOKEN, log_handler=None)
 
 
