@@ -110,6 +110,14 @@ TYPE_EMOJI = {"charm": "💗", "fight": "🔥", "intellect": "🔮"}
 TYPE_COLOR = {"charm": 0xF07AB8, "fight": 0x2F8A8F, "intellect": 0x9A8CC8}
 RARITIES = ("common", "uncommon", "rare", "legendary", "mythic")
 RARITY_WEIGHT = {"common": 60, "uncommon": 25, "rare": 12, "legendary": 3, "mythic": _env_float("MYTHIC_WEIGHT", 1)}
+# During events the odds are flatter: commons don't crowd everything out, but the rare ones stay rare.
+EVENT_RARITY_WEIGHT = {"common": _env_float("EVENT_COMMON_WEIGHT", 30), "uncommon": _env_float("EVENT_UNCOMMON_WEIGHT", 20),
+                       "rare": _env_float("EVENT_RARE_WEIGHT", 12), "legendary": _env_float("EVENT_LEGENDARY_WEIGHT", 4),
+                       "mythic": _env_float("EVENT_MYTHIC_WEIGHT", 1.5)}
+
+
+def rarity_weight(m, event=False):
+    return (EVENT_RARITY_WEIGHT if event else RARITY_WEIGHT).get(m["rarity"], 10)
 
 # ── How strong the wild is ─────────────────────────────────────────────────
 # Warm-up: for the first WARMUP_DAYS on a server, only mons up to START_CAP spawn.
@@ -984,18 +992,18 @@ def wild_state():
 ALL_LEVELS = 999
 
 
-def spawn_weight(m, w, channel_id=None, anylevel=0):
+def spawn_weight(m, w, channel_id=None, anylevel=0, event=False):
     """0 means it can't spawn right now. anylevel: an event's own level cap (`levels 10`, or ALL_LEVELS
     for `all levels`): mons up to it can spawn, evolved forms aren't held back, and only rarity counts."""
     if anylevel:
         if m["level"] > anylevel:
             return 0.0
-        base = RARITY_WEIGHT.get(m["rarity"], 10)
+        base = rarity_weight(m, event)
         chans = mon_channel_ids(m)
         if channel_id is not None and chans and channel_id in chans:
             base *= HOME_WEIGHT
         return base
-    base = RARITY_WEIGHT.get(m["rarity"], 10) * STAGE_WEIGHT.get(min(stage_of(m), 4), 0.05)
+    base = rarity_weight(m, event) * STAGE_WEIGHT.get(min(stage_of(m), 4), 0.05)
     chans = mon_channel_ids(m)
     if channel_id is not None and chans and channel_id in chans:
         base *= HOME_WEIGHT                # this channel's own mon: don't let the roamers drown it out
@@ -1008,7 +1016,8 @@ def spawn_weight(m, w, channel_id=None, anylevel=0):
 
 def pick_mon(channel_id):
     flt, migrate, boost, anylevel = "", False, "", 0
-    for e in active_events(channel_id):
+    evs = active_events(channel_id)
+    for e in evs:
         if e["anylevel"]:
             anylevel = max(anylevel, e["anylevel"])
         if e["filter"] and not flt:
@@ -1023,9 +1032,10 @@ def pick_mon(channel_id):
     if not pool:
         return None
     if flt and filter_names_only(flt) and all(filter_matches(m, flt) for m in pool):
-        return random.choice(pool)        # the Master asked for these mons by name: no level cap, even odds
+        # the Master asked for these mons by name: no level cap, event rarity odds (so a mythic on the list stays rare)
+        return random.choices(pool, weights=[rarity_weight(m, True) for m in pool], k=1)[0]
     w = wild_state()
-    weighted = [(m, spawn_weight(m, w, channel_id, anylevel) * (OUTBREAK_WEIGHT if boost and boost in (m["type"], m["name"].lower()) else 1))
+    weighted = [(m, spawn_weight(m, w, channel_id, anylevel, bool(evs)) * (OUTBREAK_WEIGHT if boost and boost in (m["type"], m["name"].lower()) else 1))
                 for m in pool]
     weighted = [(m, x) for m, x in weighted if x > 0]
     if not weighted:
@@ -2191,7 +2201,7 @@ def wild_report(channel_id, guild):
                   "lives in a channel I can't see on this server"
             cant.setdefault(why, []).append(m["name"])
             continue
-        x = spawn_weight(m, w, channel_id, anylevel)
+        x = spawn_weight(m, w, channel_id, anylevel, bool(evs))
         if boost and boost in (m["type"], m["name"].lower()):
             x *= OUTBREAK_WEIGHT
         if x <= 0:
@@ -2203,7 +2213,7 @@ def wild_report(channel_id, guild):
         if filter_names_only(flt):
             named = [m for m in q("SELECT * FROM mons WHERE active=1") if filter_matches(m, flt)
                      and (migrate or mon_channel_ids(m) is None or channel_id in (mon_channel_ids(m) or ()))]
-            narrowed = [(m, 1.0, channel_id in (mon_channel_ids(m) or ())) for m in named]   # even odds, any level
+            narrowed = [(m, rarity_weight(m, True), channel_id in (mon_channel_ids(m) or ())) for m in named]   # any level
             names = {m["name"] for m in named}
             for why in list(cant):
                 cant[why] = [x for x in cant[why] if not any(x.startswith(n) for n in names)]
@@ -3793,7 +3803,7 @@ def main():
         log.warning("saves: %s — not on a /data volume, so they'll reset on redeploy", DATA_DIR)
     if not MASTER_IDS:
         log.warning("MASTER_IDS isn't set — nobody holds the Mon Master key yet.")
-    log.info("BUILD mongo-20 (art can follow a draft as an ```svg block``` · !mon <name> shiny · event 'levels 10' / 'all levels' · levelling slows: easy mons teach less · dex hints at stone forms · items: treats, stones, wishbone · !grab · !bag · !drop · stone forms (branching lines) · spawn timer survives restarts · event mon lists · events channel on its own clock · debug shows the event pool · !event edit · event channels join the spawn pool · an event brings its mons to its channel · only spawns count for the chat gap · events channel skips waits during events · bot Masters tagged on command replies and event turns · events: channel · migration · outbreak · shiny odds · own pace · rest when ignored · report · !wild debug · evolution loop guard · home mons x3 · mythic rarity · evolves_into pre-evolutions · 4-stage lines · 'any' mons roam every channel a mon has spawned in · one spawn timer per server, longest-waiting channel first · 30-min catch window · no spawn within %d msgs of MON GO · catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", SPAWN_GAP_MESSAGES, int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
+    log.info("BUILD mongo-21 (events use flatter rarity odds, named lists too · art can follow a draft as an ```svg block``` · !mon <name> shiny · event 'levels 10' / 'all levels' · levelling slows: easy mons teach less · dex hints at stone forms · items: treats, stones, wishbone · !grab · !bag · !drop · stone forms (branching lines) · spawn timer survives restarts · event mon lists · events channel on its own clock · debug shows the event pool · !event edit · event channels join the spawn pool · an event brings its mons to its channel · only spawns count for the chat gap · events channel skips waits during events · bot Masters tagged on command replies and event turns · events: channel · migration · outbreak · shiny odds · own pace · rest when ignored · report · !wild debug · evolution loop guard · home mons x3 · mythic rarity · evolves_into pre-evolutions · 4-stage lines · 'any' mons roam every channel a mon has spawned in · one spawn timer per server, longest-waiting channel first · 30-min catch window · no spawn within %d msgs of MON GO · catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", SPAWN_GAP_MESSAGES, int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
     client.run(TOKEN, log_handler=None)
 
 

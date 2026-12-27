@@ -85,13 +85,15 @@ Set the events channel once: `!event channel #mongo-events`. After that, any eve
 | Modifier | What it does |
 |---|---|
 | `x3` | Spawns three times as often (the default for an event without its own pace) |
-| `charm` / `<mon>` / `Hummiphin, Pipkin, Raffluff` | Only that type, that mon, or the mons you list (separate with commas, `+` or `and`). A list of named mons gets even odds and ignores the level cap |
+| `charm` / `<mon>` / `Hummiphin, Pipkin, Raffluff` | Only that type, that mon, or the mons you list (separate with commas, `+` or `and`). A list of named mons ignores the level cap. Rarity still counts, using the flatter event odds, so a mythic on the list stays rare |
 | `outbreak charm` / `outbreak <mon>` | That type or mon is ×5 more likely, and everything else can still appear |
 | `migration` | Every mon can turn up, whatever channel it usually lives in. Level and rarity still count |
 | `levels 10` | Every mon up to Lv 10 can appear, and evolved forms aren't held back: only rarity counts. `all levels` drops the cap entirely. With `migration`, every mon in range can appear (legendaries and mythics stay rare). `normal-levels` on an edit switches it off |
 | `shiny 30` | Shinies are 1 in 30 while it runs |
 | `every 5-10` | Its own pace: one mon every 5–10 minutes, one at a time, separate from the server's timer |
 | `window 10` | Each of its mons stays catchable for 10 minutes |
+
+**Event odds:** during any event, rarity is flattened so more of the dex turns up: common 30 · uncommon 20 · rare 12 · legendary 4 · mythic 1.5 (outside events it's 60 · 25 · 12 · 3 · 1). The rare ones still stay rare.
 
 The announcement has a live countdown. An event with its own pace rests after 3 spawns in a row that nobody even tried to catch, and wakes when someone talks in the channel again. When it ends (or on `!event stop`), MON GO posts a report: how many appeared, were caught and got away, the shinies, and the busiest trainer. Then everything goes back to normal by itself.
 
