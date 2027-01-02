@@ -48,6 +48,20 @@ TIMED_POSTS_PER_DAY = max(0, int(os.getenv("GUIDE_TIMED_POSTS_PER_DAY", "0") or 
 ROLE_NAME = os.getenv("GUIDE_ROLE_NAME", "TLAC guide").strip().lower()
 HEADER = "**TLAC Guide**"
 
+# The guide keeps its own face: posts go out through a channel webhook named
+# GUIDE_NAME wearing the old guide bot's picture. The picture is copied from
+# the old bot's own posts the first time MON GO sees one (or GUIDE_AVATAR_URL)
+# and saved, so it survives the old bot being deleted. No Manage Webhooks
+# permission, or no picture yet: MON GO posts as itself instead.
+GUIDE_NAME = os.getenv("GUIDE_NAME", "TLAC Guide").strip() or "TLAC Guide"
+GUIDE_AVATAR_URL = os.getenv("GUIDE_AVATAR_URL", "").strip()
+AVATAR_PATH = os.path.join(
+    os.getenv("DATA_DIR") or ("/data" if os.path.isdir("/data") else os.path.dirname(os.path.abspath(__file__))),
+    "tlac_guide_avatar.png",
+)
+_webhooks: dict[int, discord.Webhook | None] = {}
+_avatar: bytes | None = None
+
 _last_post: dict[int, int] = {}      # channel id -> id of the latest guide post
 _timed_next: dict[int, float] = {}   # channel id -> unix time of next timed post
 _timed_today: dict[tuple[str, int], int] = {}
@@ -74,13 +88,88 @@ def _guide_here(channel) -> bool:
     )
 
 
+def _load_avatar() -> bytes | None:
+    global _avatar
+    if _avatar is None and os.path.exists(AVATAR_PATH):
+        try:
+            with open(AVATAR_PATH, "rb") as f:
+                _avatar = f.read() or None
+        except OSError:
+            pass
+    return _avatar
+
+
+async def remember_face(author) -> None:
+    """Keep the old guide bot's picture the first time we meet one of its posts."""
+    global _avatar
+    if _load_avatar() or getattr(author, "bot", False) is False:
+        return
+    try:
+        data = await author.display_avatar.replace(format="png", size=256).read()
+    except Exception as e:
+        log.warning("[guide] couldn't copy the old guide's picture: %s", e)
+        return
+    _avatar = data
+    try:
+        with open(AVATAR_PATH, "wb") as f:
+            f.write(data)
+        log.info("[guide] saved the old guide's picture (%d bytes)", len(data))
+    except OSError as e:
+        log.warning("[guide] couldn't save the picture: %s", e)
+
+
+async def _fetch_avatar_url() -> None:
+    global _avatar
+    if _load_avatar() or not GUIDE_AVATAR_URL:
+        return
+    try:
+        import aiohttp
+        async with aiohttp.ClientSession() as s, s.get(GUIDE_AVATAR_URL) as r:
+            if r.status == 200:
+                _avatar = await r.read()
+                with open(AVATAR_PATH, "wb") as f:
+                    f.write(_avatar)
+    except Exception as e:
+        log.warning("[guide] couldn't fetch GUIDE_AVATAR_URL: %s", e)
+
+
+async def _webhook(channel) -> discord.Webhook | None:
+    if channel.id in _webhooks:
+        return _webhooks[channel.id]
+    hook = None
+    try:
+        for h in await channel.webhooks():
+            if h.name == GUIDE_NAME and h.token:
+                hook = h
+                break
+        if hook is None and _load_avatar():
+            hook = await channel.create_webhook(name=GUIDE_NAME, avatar=_load_avatar(),
+                                                reason="TLAC Guide now runs inside MON GO")
+    except discord.Forbidden:
+        log.info("[guide] no Manage Webhooks in #%s; posting as MON GO", channel.name)
+    except Exception as e:
+        log.warning("[guide] webhook trouble in #%s: %s", channel.name, e)
+    if hook is not None or not _load_avatar():
+        _webhooks[channel.id] = hook      # don't retry every post once we know
+    return hook
+
+
 async def _post(channel, topic: str) -> None:
     # Mentions in a description are deliberate (that's how timed rounds tag
     # bots in), so allow users and roles, as the old bot did; never @everyone.
-    msg = await channel.send(
-        reminder_text(topic)[:2000],
-        allowed_mentions=discord.AllowedMentions(users=True, roles=True, everyone=False),
-    )
+    text = reminder_text(topic)[:2000]
+    mentions = discord.AllowedMentions(users=True, roles=True, everyone=False)
+    hook = await _webhook(channel)
+    if hook is not None:
+        try:
+            msg = await hook.send(text, username=GUIDE_NAME, allowed_mentions=mentions, wait=True)
+            _last_post[channel.id] = msg.id
+            return
+        except (discord.NotFound, discord.Forbidden):
+            _webhooks.pop(channel.id, None)   # deleted webhook: make a new one next time
+        except Exception as e:
+            log.warning("[guide] webhook post failed in #%s: %s", channel.name, e)
+    msg = await channel.send(text, allowed_mentions=mentions)
     _last_post[channel.id] = msg.id
 
 
@@ -95,6 +184,8 @@ async def check_channel(client, channel) -> None:
         if last_id is None:
             async for m in channel.history(limit=50):
                 if is_guide_post(m):          # ours, or the old guide bot's
+                    if m.webhook_id is None and m.author.id != client.user.id:
+                        await remember_face(m.author)
                     last_id = m.id
                     _last_post[channel.id] = last_id
                     break
@@ -142,10 +233,31 @@ async def fire_timed(channel) -> None:
         log.warning("[guide timed] couldn't post in #%s: %s: %s", channel.name, type(e).__name__, e)
 
 
+async def _find_old_face(client) -> None:
+    """Before the first round: copy the old guide bot's picture from any of its posts."""
+    for guild in client.guilds:
+        if guild.id not in GUIDE_GUILD_IDS:
+            continue
+        for channel in guild.text_channels:
+            if channel.id in EXCLUDED_CHANNELS or not (channel.topic or "").strip():
+                continue
+            try:
+                async for m in channel.history(limit=50):
+                    if is_guide_post(m) and m.webhook_id is None and m.author.id != client.user.id:
+                        await remember_face(m.author)
+                        if _load_avatar():
+                            return
+                        break
+            except Exception:
+                continue
+
+
 async def guide_loop(client) -> None:
     await client.wait_until_ready()
     log.info("[guide] on: every %d min, after %d messages, %d excluded channel(s), servers %s",
              CHECK_INTERVAL // 60, MESSAGE_THRESHOLD, len(EXCLUDED_CHANNELS), sorted(GUIDE_GUILD_IDS))
+    if not _load_avatar():
+        await _find_old_face(client)
     while not client.is_closed():
         for guild in client.guilds:
             if guild.id not in GUIDE_GUILD_IDS:
@@ -182,6 +294,7 @@ def start(client, is_admin) -> None:
     if _started or not GUIDE_ENABLED:
         return
     _started = True
+    asyncio.create_task(_fetch_avatar_url())
     asyncio.create_task(guide_loop(client))
     asyncio.create_task(timed_loop(client))
 
