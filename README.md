@@ -175,3 +175,15 @@ To test the Master tools with a bot, lend one a key on the test server only: `!m
 | `requirements.txt`, `Procfile`, `.env.example` | Deployment bits |
 
 **Talking about commands:** anything inside backticks (like `` `!catch` ``) or a code block is treated as talk, not a command, so you can explain things freely. Commands *outside* backticks fire wherever they sit in a message. The one exception is a full `!add mon` form, which still works inside a code block.
+
+## TLAC Guide (built in)
+
+MON GO also does the old TLAC Guide bot's job (`tlac_guide.py`). In TLAC it reposts a channel's
+description once 15 messages have gone by since the last guide post (checked hourly), so bots that
+can't see channel topics know where they are. Tag MON GO's **TLAC guide** role, or type `!guide`, to
+get it on demand. Timed channels get the description on a schedule; admins use `!timed` / `!timed 3` /
+`!timed 0`. Guide posts never touch spawn timing.
+
+Settings (all optional): `GUIDE_GUILD_IDS` (default TLAC), `GUIDE_EXCLUDED_CHANNELS`,
+`GUIDE_CHECK_INTERVAL_MINUTES` (60), `GUIDE_MESSAGE_THRESHOLD` (15), `GUIDE_TIMED_CHANNELS`,
+`GUIDE_TIMED_POSTS_PER_DAY` (0), `GUIDE_ROLE_NAME` ("TLAC guide"), `GUIDE_ENABLED` (true).

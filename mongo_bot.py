@@ -29,6 +29,8 @@ from contextlib import contextmanager
 import aiohttp
 import discord
 
+import tlac_guide
+
 try:
     import resvg_py
 except ImportError:          # the game still runs; spawns just go out without art
@@ -3569,6 +3571,7 @@ async def on_ready():
         _loop_started = True
         asyncio.create_task(spawn_loop())
         asyncio.create_task(judge_selfcheck())
+        tlac_guide.start(client, is_admin)      # the old TLAC Guide bot's job, now MON GO's
 
 
 @client.event
@@ -3769,6 +3772,9 @@ async def on_message(message):
         except Exception as e:
             log.warning("couldn't wake the event: %s", e)
     try:
+        # 0) TLAC Guide: the "TLAC guide" role tag, !guide, !timed
+        if await tlac_guide.on_message(client, message):
+            return
         # 1) a go at the mon in this channel?
         sp = active_spawns.get(channel_id)
         if sp is not None and not sp.done:
@@ -3803,7 +3809,7 @@ def main():
         log.warning("saves: %s — not on a /data volume, so they'll reset on redeploy", DATA_DIR)
     if not MASTER_IDS:
         log.warning("MASTER_IDS isn't set — nobody holds the Mon Master key yet.")
-    log.info("BUILD mongo-21 (events use flatter rarity odds, named lists too · art can follow a draft as an ```svg block``` · !mon <name> shiny · event 'levels 10' / 'all levels' · levelling slows: easy mons teach less · dex hints at stone forms · items: treats, stones, wishbone · !grab · !bag · !drop · stone forms (branching lines) · spawn timer survives restarts · event mon lists · events channel on its own clock · debug shows the event pool · !event edit · event channels join the spawn pool · an event brings its mons to its channel · only spawns count for the chat gap · events channel skips waits during events · bot Masters tagged on command replies and event turns · events: channel · migration · outbreak · shiny odds · own pace · rest when ignored · report · !wild debug · evolution loop guard · home mons x3 · mythic rarity · evolves_into pre-evolutions · 4-stage lines · 'any' mons roam every channel a mon has spawned in · one spawn timer per server, longest-waiting channel first · 30-min catch window · no spawn within %d msgs of MON GO · catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", SPAWN_GAP_MESSAGES, int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
+    log.info("BUILD mongo-22 (TLAC Guide folded in: channel descriptions every 15 msgs, timed channels, role tag, !guide, !timed · events use flatter rarity odds, named lists too · art can follow a draft as an ```svg block``` · !mon <name> shiny · event 'levels 10' / 'all levels' · levelling slows: easy mons teach less · dex hints at stone forms · items: treats, stones, wishbone · !grab · !bag · !drop · stone forms (branching lines) · spawn timer survives restarts · event mon lists · events channel on its own clock · debug shows the event pool · !event edit · event channels join the spawn pool · an event brings its mons to its channel · only spawns count for the chat gap · events channel skips waits during events · bot Masters tagged on command replies and event turns · events: channel · migration · outbreak · shiny odds · own pace · rest when ignored · report · !wild debug · evolution loop guard · home mons x3 · mythic rarity · evolves_into pre-evolutions · 4-stage lines · 'any' mons roam every channel a mon has spawned in · one spawn timer per server, longest-waiting channel first · 30-min catch window · no spawn within %d msgs of MON GO · catch roll %d%% · %d tries · shiny = its own dex line · !evolve <name> shiny · backticked commands ignored · plain text + pictures, no embeds · master-only pingme · spawn words · !mongo menu · shiny dex · one save per server · spawns · catches · judge=%s · master tools)", SPAWN_GAP_MESSAGES, int(CATCH_CHANCE * 100), CATCH_ATTEMPTS, JUDGE_MODEL)
     client.run(TOKEN, log_handler=None)
 
 
